@@ -225,6 +225,12 @@ int archy_desk_main() {
     bool gh_armed = false;
     double send_until = 0;
     std::vector<std::string> gh_lines;
+    std::string upload_note;
+    double upload_hold = 0;
+    double upload_poll = 0;
+    bool upload_hide = false;
+    bool upload_drawn = false;
+    Rect upload_box{0, 0, 0, 0};
     auto now = []() {
         timespec ts{};
         clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -468,6 +474,57 @@ int archy_desk_main() {
             mark_a_row = mark_b_row = -1;
         }
 
+        upload_box = {0, 0, 0, 0};
+        bool upload_on = !upload_hide && (gh.pid > 0 || now() < upload_hold);
+        if (upload_on) {
+            std::vector<std::string> rows;
+            if (!upload_note.empty()) rows.push_back(upload_note);
+            for (auto& line : gh_lines) {
+                if ((int)rows.size() >= 3) break;
+                if (line != upload_note) rows.push_back(line);
+            }
+            json ulogs = st.contains("log") ? st["log"] : json::array();
+            if (ulogs.is_array()) {
+                int got = 0;
+                for (auto& e : ulogs) {
+                    if (got >= 4) break;
+                    if (!e.is_object() || jstr(e, "kind") != "github") continue;
+                    std::string sum = ascii(jstr(e, "summary"), 88);
+                    bool dup = false;
+                    for (auto& line : rows) if (line.find(sum) != std::string::npos) dup = true;
+                    if (dup || sum.empty()) continue;
+                    std::string ts = jstr(e, "ts");
+                    std::string clock = ts.size() >= 19 ? ts.substr(11, 8) : ts;
+                    rows.push_back(clock + "  " + sum);
+                    got++;
+                }
+            }
+            int box_w = std::min(760, W - 48);
+            int box_h = 34 + (int)rows.size() * 16;
+            int box_x = std::max(16, (W - box_w) / 2);
+            int box_y = 308;
+            if (box_y + box_h > H - 12) box_y = std::max(80, H - box_h - 12);
+            upload_box = {box_x, box_y, box_w, box_h};
+            unsigned long edge = orange;
+            if (gh.pid <= 0) {
+                if (upload_note.compare(0, 5, "sent ") == 0) edge = green;
+                else if (upload_note.find("fail") != std::string::npos
+                         || upload_note.find("block") != std::string::npos) edge = rose;
+            }
+            fill(navy, upload_box);
+            stroke(edge, upload_box);
+            fill(panel, {box_x + 2, box_y + 2, box_w - 4, 20});
+            txt(gold, box_x + 12, box_y + 16, "GITHUB UPLOAD");
+            txt(muted, box_x + box_w - 118, box_y + 16, "click to hide");
+            int uy = box_y + 38;
+            bool first = true;
+            for (auto& line : rows) {
+                txt(first && gh.pid > 0 ? cyan : orange, box_x + 12, uy, ascii(line, 104));
+                first = false;
+                uy += 16;
+            }
+        }
+
         XCopyArea(dpy, buf, win, gc, 0, 0, W, H, 0, 0);
         XFlush(dpy);
     };
@@ -486,6 +543,9 @@ int archy_desk_main() {
             send_until = 0;
             gh_lines.push_back(msg.empty() ? "sent to github" : msg);
             say(gh_lines.back());
+            upload_note = gh_lines.back();
+            upload_hide = false;
+            upload_hold = now() + 8;
             return;
         }
         if (kind == 1 && clean) {
@@ -494,6 +554,9 @@ int archy_desk_main() {
             gh_lines.push_back("audit clean - no personal information");
             gh_lines.push_back(msg.empty() ? "click again to send" : msg);
             say("audit clean - click again to send");
+            upload_note = "audit clean - click again to send";
+            upload_hide = false;
+            upload_hold = now() + 8;
             return;
         }
         gh_armed = false;
@@ -514,10 +577,16 @@ int archy_desk_main() {
             }
             if (extra > 0 && !gh_lines.empty()) gh_lines.back() += "  +";
             say("audit blocked the send");
+            upload_note = "audit blocked the send";
+            upload_hide = false;
+            upload_hold = now() + 8;
             return;
         }
         gh_lines.push_back(msg.empty() ? "github copy failed" : msg);
         say(gh_lines.back());
+        upload_note = gh_lines.back();
+        upload_hide = false;
+        upload_hold = now() + 8;
     };
 
     redraw();
@@ -527,9 +596,36 @@ int archy_desk_main() {
         if (gh_kind) {
             apply_github(gh_done, gh_kind);
             redraw();
+        } else if (gh.pid > 0 && now() >= upload_poll) {
+            upload_poll = now() + 0.5;
+            json fresh = load_status();
+            if (fresh.contains("log")) {
+                auto sig = [](const json& j) {
+                    std::string s;
+                    if (!j.contains("log") || !j["log"].is_array()) return s;
+                    int n = 0;
+                    for (auto& e : j["log"]) {
+                        if (n >= 4) break;
+                        if (!e.is_object() || jstr(e, "kind") != "github") continue;
+                        s += jstr(e, "summary");
+                        s += "\n";
+                        n++;
+                    }
+                    return s;
+                };
+                if (sig(fresh) != sig(st)) {
+                    st = fresh;
+                    redraw();
+                }
+            }
         } else if (gh_armed && gh.pid <= 0 && now() >= send_until) {
             gh_armed = false;
             say("send cancelled");
+            redraw();
+        }
+        bool upload_on = !upload_hide && (gh.pid > 0 || now() < upload_hold);
+        if (upload_on != upload_drawn) {
+            upload_drawn = upload_on;
             redraw();
         }
         while (XPending(dpy)) {
@@ -553,7 +649,8 @@ int archy_desk_main() {
                     for (auto& h : hits)
                         if (inside(h.r, e.xmotion.x, e.xmotion.y) && h.kind != Hit::Idle) hand = true;
                 }
-                bool in_log = inside(log_box, e.xmotion.x, e.xmotion.y);
+                bool on_upload = upload_box.w > 0 && inside(upload_box, e.xmotion.x, e.xmotion.y);
+                bool in_log = !on_upload && inside(log_box, e.xmotion.x, e.xmotion.y);
                 XDefineCursor(dpy, win, hand ? cur_hand : ((in_log || marking) ? cur_ibeam : cur_arrow));
             } else if (e.type == SelectionRequest) {
                 XSelectionRequestEvent* req = &e.xselectionrequest;
@@ -601,6 +698,11 @@ int archy_desk_main() {
                 if (!text.empty()) { offer_clip(text); say("copied"); }
                 redraw();
             } else if (e.type == ButtonPress && e.xbutton.button == 1) {
+                if (upload_box.w > 0 && inside(upload_box, e.xbutton.x, e.xbutton.y)) {
+                    upload_hide = true;
+                    redraw();
+                    continue;
+                }
                 for (auto& h : hits) {
                     if (!inside(h.r, e.xbutton.x, e.xbutton.y)) continue;
                     if (h.kind == Hit::Close) g_run = 0;
@@ -623,6 +725,10 @@ int archy_desk_main() {
                                 gh_armed = false;
                                 send_until = 0;
                                 gh_lines = {"sending to github"};
+                                upload_note = "sending to github";
+                                upload_hide = false;
+                                upload_hold = 0;
+                                upload_poll = 0;
                                 say("sending to github");
                             }
                         } else {
@@ -631,6 +737,10 @@ int archy_desk_main() {
                             if (!spawn_github(gh, 1, db_py())) say("could not start the copy");
                             else {
                                 gh_lines = {"copying the github folder and running the audit"};
+                                upload_note = "copying the folder and running the audit";
+                                upload_hide = false;
+                                upload_hold = 0;
+                                upload_poll = 0;
                                 say("copying and auditing");
                             }
                         }
