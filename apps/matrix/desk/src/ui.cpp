@@ -4459,160 +4459,67 @@ int run_desk(FlaskApi& api) {
             y += 60;
 
             text(dpy, buf, gc, C.green_dim, x, y + 4, "HUMMINGBOTS");
+            y += 18;
+            const int row_h = 22;
+            const int pnl_w = 96;
+            const int left_w = 108;
+            const int eq_w = 108;
+            int name_w = std::min(220, std::max(120, inner / 4));
+            int open_x = x + name_w;
+            int eq_x = x + inner - pnl_w - left_w - eq_w;
+            if (eq_x < open_x + 40) {
+                name_w = std::max(80, inner - pnl_w - left_w - eq_w - 40);
+                open_x = x + name_w;
+                eq_x = open_x + 40;
+            }
+            int left_x = eq_x + eq_w;
+            int pnl_x = left_x + left_w;
+            text(dpy, buf, gc, C.muted, open_x, y + 12, "open");
+            text(dpy, buf, gc, C.muted, eq_x, y + 12, "eq");
+            text(dpy, buf, gc, C.muted, left_x, y + 12, "leftover");
+            text(dpy, buf, gc, C.muted, pnl_x, y + 12, "PNL");
             y += 16;
-            int cols = inner > 1100 ? 2 : 1;
-            int cw = cols == 2 ? (inner - 10) / 2 : inner;
-            auto bot_coins = [&](const Bot& b) {
-                std::vector<std::string> coins = b.coins;
-                if (coins.empty()) {
-                    for (auto& kv : b.bias) coins.push_back(kv.first);
+            auto open_text = [&](const Bot& b) {
+                std::string s;
+                for (auto& p : ui.snap.positions) {
+                    if (p.bot_id != b.id) continue;
+                    if (!s.empty()) s += "  ";
+                    char bit[72];
+                    snprintf(bit, sizeof(bit), "%s %s %.4g", p.coin.c_str(), p.side.c_str(), p.size);
+                    s += bit;
                 }
-                return coins;
+                if (!s.empty()) return s;
+                if (b.n_pos > 0) return "pos " + std::to_string(b.n_pos);
+                return std::string("flat");
             };
-            int max_coins = 1;
-            for (auto& b : ui.snap.bots)
-                max_coins = std::max(max_coins, (int)bot_coins(b).size());
-            const int foot_h = 22;
-            bool any_lev = false;
-            for (auto& b : ui.snap.bots)
-                if (shows_lev_row(b.id)) any_lev = true;
-            int ch = 58 + 26 + max_coins * 24 + 18 + foot_h;
-            if (any_lev) ch += 26;
+            if (ui.snap.bots.empty()) {
+                text(dpy, buf, gc, C.muted, x, y + 14, "no hunters");
+                y += row_h;
+            }
             for (int i = 0; i < static_cast<int>(ui.snap.bots.size()); ++i) {
                 auto& b = ui.snap.bots[i];
-                int col = i % cols;
-                int row = i / cols;
-                Rect r{x + col * (cw + 10), y + row * (ch + 10), cw, ch};
+                Rect r{x, y, inner, row_h};
                 ui.hits.push_back({Hit::Hunter, i, r});
                 unsigned long colr = parse_hex(dpy, cm, b.color, C.green);
                 bool hot = (i == ui.hover_bot);
-                unsigned long bgc = hot ? hover_fill_col(dpy, cm, b.color, C.panel)
-                                        : (i == ui.sel ? rgb(dpy, cm, 8, 32, 16) : C.panel);
-                fill(dpy, buf, gc, bgc, r);
-                stroke(dpy, buf, gc, b.deactivated ? C.rose
-                        : (hot ? colr : (i == ui.sel ? C.gold : (b.ok ? C.border : C.rose))), r);
-                fill(dpy, buf, gc, colr, {r.x, r.y, 4, r.h});
+                if (hot || i == ui.sel) {
+                    fill(dpy, buf, gc, hot ? hover_fill_col(dpy, cm, b.color, C.panel)
+                                           : rgb(dpy, cm, 8, 32, 16), r);
+                    stroke(dpy, buf, gc, i == ui.sel ? C.gold : colr, r);
+                }
                 XSetForeground(dpy, gc, b.deactivated ? C.rose : (b.running ? C.green : C.rose));
-                XFillArc(dpy, buf, gc, r.x + 12, r.y + 8, 10, 10, 0, 360 * 64);
-                const char* stlab = b.deactivated ? "0 HL IP" : (b.running ? "ACTIVE" : "OFF");
-                unsigned long stc = b.deactivated ? C.rose : (b.running ? C.green : C.rose);
-                int stw = static_cast<int>(strlen(stlab)) * CHAR_W;
-                int st_x = r.x + r.w - 8 - stw;
-                text(dpy, buf, gc, stc, st_x, r.y + 18, stlab);
-                char slb[16];
-                sl_now_label(b.sl_roe, slb, sizeof(slb));
-                unsigned long slc = sl_level_col(C, b.sl_roe);
-                Rect badge{st_x - 8 - 70, r.y + 6, 70, 18};
-                fill(dpy, buf, gc, b.sl_roe <= 25 ? rgb(dpy, cm, 8, 36, 14)
-                                 : (b.sl_roe <= 45 ? rgb(dpy, cm, 48, 28, 8) : rgb(dpy, cm, 50, 10, 18)), badge);
-                stroke(dpy, buf, gc, slc, badge);
-                text(dpy, buf, gc, slc, badge.x + 8, badge.y + 13, std::string("SL ") + slb);
-                text(dpy, buf, gc, colr, r.x + 28, r.y + 18,
-                     fit_px(b.name, badge.x - (r.x + 32)));
-                text(dpy, buf, gc, C.muted, r.x + 12, r.y + 36,
-                     fit_px(short_addr(b.address), r.w - 24));
-                char line[160];
-                snprintf(line, sizeof(line), "eq %s   leftover %s   pos %d",
-                         money(b.equity).c_str(), money(b.free_usd).c_str(), b.n_pos);
-                text(dpy, buf, gc, C.cyan, r.x + 12, r.y + 52, fit_px(line, r.w - 24));
-                double live_roe = 0;
-                std::string live_coin;
-                bool has_roe = bot_live_roe(b, ui.snap, live_roe, live_coin);
-                int row_y = r.y + 58;
-                if (shows_lev_row(b.id))
-                    row_y += draw_lev_strip(dpy, buf, gc, C, r.x + 12, row_y, b, &ui.hits, i, &ui.hover_r);
-                int slh = draw_sl_strip(dpy, buf, gc, C, r.x + 12, row_y, b.sl_roe, &ui.hits, i,
-                                        live_roe, has_roe, &ui.hover_r);
-                auto coins = bot_coins(b);
-                int by = row_y + slh + 6;
-                int foot_y = r.y + ch - foot_h;
-                std::string mode = b.bias_mode.empty() ? "both" : b.bias_mode;
-                int right = r.x + r.w - 8;
-                if (coins.empty()) {
-                    text(dpy, buf, gc, C.muted, r.x + 12, by + 12, "no BIAS rail");
-                    by += 18;
-                } else {
-                    for (auto& coin : coins) {
-                        if (by + 22 > foot_y - 2) break;
-                        text(dpy, buf, gc, C.muted, r.x + 10, by + 14, fit_px(coin, 44));
-                        const char* modes[] = {"LONG", "FLAT", "SHORT"};
-                        std::string cur = b.bias.count(coin) ? b.bias.at(coin) : "FLAT";
-                        int bx0 = r.x + 56;
-                        for (int m = 0; m < 3; ++m) {
-                            bool allowed = !(mode == "long" && m == 2) && !(mode == "short" && m == 0);
-                            Rect br{bx0 + m * 58, by, 54, 18};
-                            if (br.x + br.w > right) break;
-                            bool on = allowed && cur == modes[m];
-                            unsigned long fc = bias_col(C, modes[m]);
-                            fill(dpy, buf, gc, on ? fc : C.bg, br);
-                            stroke(dpy, buf, gc, allowed ? fc : C.border, br);
-                            int tx = br.x + (br.w - (int)strlen(modes[m]) * CHAR_W) / 2;
-                            text(dpy, buf, gc, on ? C.bg : (allowed ? fc : C.muted), tx, br.y + 13, modes[m]);
-                            if (allowed)
-                                ui.hits.push_back({Hit::CoinBias, i, br, coin + "|" + modes[m]});
-                        }
-                        Rect cl{bx0 + 3 * 58 + 6, by, 48, 18};
-                        Rect op{cl.x + 52, by, 48, 18};
-                        Rect chb{op.x + 52, by, 48, 18};
-                        if (cl.x + cl.w <= right) {
-                            stroke(dpy, buf, gc, C.rose, cl);
-                            text(dpy, buf, gc, C.rose, cl.x + 6, cl.y + 13, "Close");
-                            ui.hits.push_back({Hit::CoinClose, i, cl, coin});
-                        }
-                        if (op.x + op.w <= right) {
-                            stroke(dpy, buf, gc, C.cyan, op);
-                            text(dpy, buf, gc, C.cyan, op.x + 6, op.y + 13, "100%");
-                            ui.hits.push_back({Hit::CoinOpen100, i, op, coin});
-                        }
-                        if (chb.x + chb.w <= right) {
-                            stroke(dpy, buf, gc, C.gold, chb);
-                            text(dpy, buf, gc, C.gold, chb.x + 6, chb.y + 13, "Chart");
-                            ui.hits.push_back({Hit::Chart, i, chb, coin});
-                        }
-                        int clip_x = chb.x + chb.w + 8;
-                        if (shows_lev_row(b.id) && chb.x + chb.w <= right && clip_x < right - 18) {
-                            std::string fx = lev_effect_text(ui.snap, b, coin);
-                            text(dpy, buf, gc, lev_tier_col(C, lev_tier_of(b)), clip_x, by + 13,
-                                 fit_px(fx, right - clip_x));
-                            clip_x += static_cast<int>(fx.size()) * CHAR_W + 8;
-                        }
-                        if (clip_x < right - 40) {
-                            for (auto& p : ui.snap.positions) {
-                                if (p.bot_id != b.id || p.coin != coin) continue;
-                                char clip[96];
-                                snprintf(clip, sizeof(clip), "%s %.4g @ %.2f %+.1f%%",
-                                         p.side.c_str(), p.size, p.entry, p.roe);
-                                text(dpy, buf, gc, pos_pnl_col(C, p), clip_x, by + 13,
-                                     fit_px(clip, right - clip_x));
-                                break;
-                            }
-                        }
-                        by += 24;
-                    }
-                }
-                if (by + 14 <= foot_y) {
-                    text(dpy, buf, gc, C.rose, r.x + 12, by + 12,
-                         fit_px(b.next_sell.empty() ? "sell  -" : "sell  " + b.next_sell, r.w - 150));
-                }
-
-                Rect rst{r.x + r.w - 70, foot_y, 58, 16};
-                Rect hch{rst.x - 66, foot_y, 58, 16};
-                {
-                    Rect gate{r.x + 8, foot_y, 120, 16};
-                    if (gate.x + gate.w < hch.x - 4)
-                        draw_ip_btn(dpy, buf, gc, C, gate, b.deactivated, b.running, ui.hits, i);
-                }
-                stroke(dpy, buf, gc, C.gold, hch);
-                text(dpy, buf, gc, C.gold, hch.x + 8, hch.y + 12, "Chart");
-                ui.hits.push_back({Hit::Chart, i, hch, follow_coin(b, ui.snap)});
-                bool down = !b.running && !b.deactivated;
-                stroke(dpy, buf, gc, down ? C.gold : C.amber, rst);
-                text(dpy, buf, gc, down ? C.gold : C.amber, rst.x + (down ? 8 : 4), rst.y + 12,
-                     down ? "START" : "Restart");
-                ui.hits.push_back({Hit::Restart, i, rst, down ? "start" : ""});
+                XFillArc(dpy, buf, gc, r.x + 4, r.y + 6, 8, 8, 0, 360 * 64);
+                text(dpy, buf, gc, colr, r.x + 18, r.y + 15, fit_px(b.name, name_w - 24));
+                std::string opened = open_text(b);
+                unsigned long oc = opened == "flat" ? C.muted : C.text;
+                text(dpy, buf, gc, oc, open_x, r.y + 15, fit_px(opened, std::max(8, eq_x - open_x - 8)));
+                text(dpy, buf, gc, C.gold, eq_x, r.y + 15, fit_px(money(b.equity), eq_w - 8));
+                text(dpy, buf, gc, C.cyan, left_x, r.y + 15, fit_px(money(b.free_usd), left_w - 8));
+                text(dpy, buf, gc, b.upnl < 0 ? C.rose : C.green, pnl_x, r.y + 15,
+                     fit_px(money(b.upnl), pnl_w - 8));
+                y += row_h;
             }
-            int rows = (static_cast<int>(ui.snap.bots.size()) + cols - 1) / std::max(1, cols);
-            y += rows * (ch + 10) + 8;
+            y += 8;
 
             // positions
             text(dpy, buf, gc, C.muted, x, y + 12, "OPEN POSITIONS  (view only)");
