@@ -526,6 +526,16 @@ std::vector<CtrlField> standard_fields(const std::string& id) {
         fs.push_back(mkf("sl_roe_pct", "SL ROE %", "num", 1, 1, 200));
         fs.push_back(mkf("dynamic_order_spread", "Dynamic spread", "bool"));
         fs.push_back(mkf("dynamic_target", "Dynamic target", "bool"));
+    } else if (id == "hummingbot-uniswap-ladder") {
+        // UP buys the next larger clip and keeps the coins.
+        // DOWN sells that same clip back. The pause is interval_sec.
+        CtrlField way = mkf("direction", "Direction", "select", 1, 0, 1);
+        way.options = {"UP", "DOWN"};
+        fs.push_back(way);
+        fs.push_back(mkf("interval_sec", "Interval s", "num", 1, 3, 120));
+        fs.push_back(mkf("first_usd", "First $", "num", 0.01, 0.01, 5));
+        fs.push_back(mkf("step_usd", "Step $", "num", 0.01, 0.01, 5));
+        fs.push_back(mkf("top_usd", "Top $", "num", 0.05, 0.05, 25));
     }
     return fs;
 }
@@ -775,6 +785,7 @@ std::string hunter_tag(const std::string& id, const std::string& name) {
     if (id == "hummingbot-onlyup") return "OnlyUp";
     if (id == "hummingbot-dman-maker") return "DManM";
     if (id == "hummingbot-dman-maker-bch") return "DManBCH";
+    if (id == "hummingbot-uniswap-ladder") return "Ladder";
     if (!name.empty()) return ascii(name, 8);
     return ascii(id, 8);
 }
@@ -3184,6 +3195,9 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
         }
         case Hit::Restart: {
             std::string n = (h.i >= 0 && h.i < (int)ui.snap.bots.size()) ? ui.snap.bots[h.i].name : "hunter";
+            if (h.i >= 0 && h.i < (int)ui.snap.bots.size()
+                && ui.snap.bots[h.i].id == "hummingbot-uniswap-ladder")
+                return "Uniswap Ladder stays off. Knobs save. No order.";
             if (h.key == "start")
                 return "start " + n + ". Positions stay. Does not move funds.";
             return "restart " + n + " — positions stay on Hyperliquid";
@@ -6047,6 +6061,14 @@ int run_desk(FlaskApi& api) {
                 } else {
                 text(dpy, buf, gc, C.gold, x, yy, "CONTROLLER  ·  Ableton knobs  ·  chart follows");
                 yy += 16;
+                if (b->id == "hummingbot-uniswap-ladder") {
+                    text(dpy, buf, gc, C.ab_muted, x, yy,
+                         fit_px("UP buys the next larger clip and keeps the coins. DOWN sells that clip back.", inner));
+                    yy += 16;
+                    text(dpy, buf, gc, C.ab_muted, x, yy,
+                         fit_px("Interval is the pause between steps. Saving this does not send an order.", inner));
+                    yy += 16;
+                }
                 text(dpy, buf, gc, C.ab_muted, x, yy,
                      "double-click type  ·  arrows  ·  SAVE per this hunter only  ·  STD = standard");
                 yy += 16;
@@ -6433,7 +6455,23 @@ int run_desk(FlaskApi& api) {
                 auto stored = b->controller.contains(f.key) ? b->controller[f.key] : nlohmann::json();
                 double dv = display_value(f, stored);
                 text(dpy, buf, gc, C.muted, kx + 8, ky + 14, fit_px(f.label, boxw - 14));
-                if (f.kind == "bool") {
+                bool word_select = f.kind == "select" && !f.options.empty();
+                if (word_select) {
+                    for (auto& opt : f.options) {
+                        try {
+                            (void)std::stod(opt);
+                            word_select = false;
+                            break;
+                        } catch (...) {}
+                    }
+                }
+                if (word_select) {
+                    std::string cur = json_preview(stored);
+                    if (cur.empty() || cur == "-") cur = f.options.front();
+                    text(dpy, buf, gc, C.gold, kx + 8, ky + 36,
+                         fit_px(cur + "   click", boxw - 16));
+                    ui.hits.push_back({Hit::CtrlSel, ui.sel, box, f.key});
+                } else if (f.kind == "bool") {
                     Rect ck{kx + 8, ky + 24, 12, 12};
                     stroke(dpy, buf, gc, C.gold, ck);
                     if (dv >= 0.5) fill(dpy, buf, gc, C.gold, {ck.x + 2, ck.y + 2, 8, 8});
@@ -8561,6 +8599,11 @@ int run_desk(FlaskApi& api) {
                         } else if (h.kind == Hit::Restart) {
                             if (h.i >= 0 && h.i < (int)ui.snap.bots.size()) {
                                 auto& b = ui.snap.bots[h.i];
+                                if (b.id == "hummingbot-uniswap-ladder") {
+                                    ui.say("Uniswap Ladder stays off. The knobs are saved. No order.");
+                                    redraw();
+                                    break;
+                                }
                                 bool v2 = b.id.rfind("hummingbot-v2-", 0) == 0;
                                 bool start = h.key == "start" || (v2 && !b.running && !b.deactivated);
                                 if (start && v2) {
