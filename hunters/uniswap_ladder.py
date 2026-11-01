@@ -128,7 +128,7 @@ def main() -> None:
         action = "buy"
         nxt = ladder[rung]
         note = (
-            f"UP next buy ${nxt:.2f} of {symbol} after {interval}s. "
+            f"UP next buy ${nxt:.2f} after {interval}s. "
             "Coins stay. Not sent."
         )
     elif rung <= 0:
@@ -138,7 +138,7 @@ def main() -> None:
         action = "sell"
         nxt = ladder[rung - 1]
         note = (
-            f"DOWN next sell ${nxt:.2f} of {symbol} after {interval}s. "
+            f"DOWN next sell ${nxt:.2f} after {interval}s. "
             "Not sent."
         )
     if not have_token:
