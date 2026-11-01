@@ -806,6 +806,43 @@ nlohmann::json hunter_values_for_save(const Bot& b) {
     return vals;
 }
 
+struct UniRow {
+    std::string id, name, address, chain, network;
+};
+
+static std::vector<UniRow> load_uniswap_wallets(const std::string& path) {
+    std::vector<UniRow> out;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        return out;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT id, name, address, chain, network FROM venue_wallet "
+        "WHERE venue='uniswap' ORDER BY created_at";
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW && out.size() < 8) {
+            auto col = [&](int i) -> std::string {
+                const char* p = reinterpret_cast<const char*>(sqlite3_column_text(st, i));
+                return p ? std::string(p) : std::string();
+            };
+            UniRow r;
+            r.id = col(0);
+            r.name = col(1);
+            r.address = col(2);
+            r.chain = col(3);
+            r.network = col(4);
+            if (r.address.size() == 42 && r.address.rfind("0x", 0) == 0)
+                out.push_back(std::move(r));
+        }
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return out;
+}
+
 struct DeskUi {
     FlaskApi* api = nullptr;
     DeskSnap snap;
@@ -6463,9 +6500,18 @@ int run_desk(FlaskApi& api) {
                 for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 return s;
             };
-            text(dpy, buf, gc, C.gold, x, y, "HYPERLIQUID WALLETS");
-            text(dpy, buf, gc, C.muted, x + 220, y, "subaccounts on this matrix  ·  any controller  ·  keys stay on /confiig");
-            y += 24;
+            auto close_frame = [&](int top, const char* title, unsigned long tc) {
+                Rect fr{8, top - 4, std::max(240, W - 16), std::max(28, y - top + 14)};
+                stroke(dpy, buf, gc, tc, fr);
+                int tw = static_cast<int>(std::strlen(title)) * CHAR_W + 16;
+                Rect chip{fr.x + 12, fr.y - 7, tw, 14};
+                fill(dpy, buf, gc, C.bg, chip);
+                text(dpy, buf, gc, tc, chip.x + 8, chip.y + 11, title);
+            };
+            int hl_top = y + 8;
+            y += 12;
+            text(dpy, buf, gc, C.muted, x, y, "subaccounts on this matrix  ·  any controller  ·  keys stay on /confiig");
+            y += 20;
             text(dpy, buf, gc, C.muted, x, y, "name");
             text(dpy, buf, gc, C.muted, x + 160, y, "address");
             text(dpy, buf, gc, C.muted, x + 560, y, "equity");
@@ -6560,6 +6606,37 @@ int run_desk(FlaskApi& api) {
             text(dpy, buf, gc, C.muted, x, y, "Click a name or REN, type, Enter saves. Esc cancels. DEL removes it from the wire.");
             y += 16;
             text(dpy, buf, gc, C.muted, x, y, "A rename keeps the address and the wire. No key paste. No restart. No fund move.");
+            y += 10;
+            close_frame(hl_top, "HYPERLIQUID", C.gold);
+            y += 28;
+
+            int ux_top = y + 8;
+            y += 12;
+            text(dpy, buf, gc, C.muted, x, y, "ethereum mainnet  ·  one wallet  ·  keystore stays in sqlite");
+            y += 20;
+            text(dpy, buf, gc, C.muted, x, y, "name");
+            text(dpy, buf, gc, C.muted, x + 160, y, "address");
+            text(dpy, buf, gc, C.muted, x + 560, y, "equity");
+            text(dpy, buf, gc, C.muted, x + 660, y, "free");
+            text(dpy, buf, gc, C.muted, x + 760, y, "wired");
+            y += 18;
+            auto unis = load_uniswap_wallets(ui.seq_db_path());
+            if (unis.empty()) {
+                text(dpy, buf, gc, C.muted, x, y, "no uniswap wallet yet");
+                y += 18;
+            }
+            for (auto& u : unis) {
+                text(dpy, buf, gc, C.cyan, x, y, ascii(u.name.empty() ? "Uniswap" : u.name, 16));
+                text(dpy, buf, gc, C.text, x + 160, y, u.address);
+                text(dpy, buf, gc, C.muted, x + 560, y, "-");
+                text(dpy, buf, gc, C.muted, x + 660, y, "-");
+                text(dpy, buf, gc, C.muted, x + 760, y, "-");
+                y += 18;
+            }
+            y += 6;
+            text(dpy, buf, gc, C.muted, x, y, "New wallet. No key on this page. No funds moved. Balance waits for the controller.");
+            y += 12;
+            close_frame(ux_top, "UNISWAP", C.cyan);
             ui.content_h = y + ui.scroll - body.y + 40;
         };
 
