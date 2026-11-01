@@ -56,7 +56,7 @@ HUNTERS = [
     "hl_trader_audit.py", "leverage_tier.py", "matrix_sql_write.py",
     "matrix_store.py", "onlyup_trader.py", "pmm_simple_trader.py",
     "risk_park.py", "shortn_trader.py", "sol_micro_trader.py",
-    "solana_bb_trader.py", "surfn_trader.py", "watch_copy_trades.sh",
+    "solana_bb_trader.py", "surfn_trader.py", "uniswap_wallet.py", "watch_copy_trades.sh",
 ]
 TREES = [
     ("freiquell_c++", "apps/matrix/desk"),
