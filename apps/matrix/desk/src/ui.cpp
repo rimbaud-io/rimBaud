@@ -179,7 +179,7 @@ enum Page { PgHome, PgWire, PgCondor, PgHunters, PgFunds, PgStrategy, PgSystem, 
 const char* PAGE_NAME[] = {"HOME", "WIRE", "CONDOR", "HUNTERS", "FUNDS", "STRATEGY", "SYSTEM"};
 
 struct Hit {
-    enum Kind { Idle, Nav, Hunter, NotWired, WireNode, WireEdge, WirePort, ToolCat, ToolItem, WireBoard, WireAct, Ctx, Backend, Chart, Sl, Lev, Restart, HunterGate, DeskBias, CoinBias, CoinClose, CoinOpen100, DmanCoin, DmanSize, DmanMode, DmanEnter, CtrlBool, CtrlKnob, CtrlSel, CtrlStd, CopyMute, CopySlots, CopyAudit, AuditClose, AuditRun, Quit, PackSave, PackRestore, WireSnap, AnnotColor, AnnotSize, InspectBack, CompileClose, CompileWork, CompileGo, PresetDrop, PresetPick, PresetSave, ApiKey, ReplYes, ReplNo, FundsDel, FundsAdd, FundsField, FundsRename, Seq } kind = Idle;
+    enum Kind { Idle, Nav, Hunter, NotWired, WireNode, WireEdge, WirePort, ToolCat, ToolItem, WireBoard, WireAct, Ctx, Backend, Chart, Sl, Lev, Restart, HunterGate, DeskBias, CoinBias, CoinClose, CoinOpen100, DmanCoin, DmanSize, DmanMode, DmanEnter, CtrlBool, CtrlKnob, CtrlSel, CtrlStd, CopyMute, CopySlots, CopyAudit, AuditClose, AuditRun, Quit, PackSave, PackRestore, WireSnap, AnnotColor, AnnotSize, InspectBack, CompileClose, CompileWork, CompileGo, PresetDrop, PresetPick, PresetSave, ApiKey, ReplYes, ReplNo, FundsDel, FundsAdd, FundsField, FundsRename, Seq, TokenPick } kind = Idle;
     int i = -1;
     Rect r{};
     std::string key;
@@ -414,9 +414,39 @@ CtrlField mkf(const char* key, const char* label, const char* kind,
     return f;
 }
 
+bool evm_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool evm_addr(const std::string& s) {
+    if (s.size() != 42 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
+    for (size_t i = 2; i < s.size(); ++i)
+        if (!evm_hex(s[i])) return false;
+    return true;
+}
+
+bool same_addr(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+void remember_addr(std::vector<std::string>& opts, const std::string& s) {
+    if (!evm_addr(s)) return;
+    for (auto& o : opts)
+        if (same_addr(o, s)) return;
+    opts.push_back(s);
+}
+
 void tune_field_range(CtrlField& f) {
     if (f.kind == "bool") { f.minv = 0; f.maxv = 1; f.step = 1; return; }
-    if (f.kind == "select" || f.kind == "price_pct") return;
+    if (f.kind == "select" || f.kind == "price_pct" || f.kind == "text") return;
     if (f.maxv > 0 && f.maxv != 100 && f.maxv != 200 && f.maxv != 1) return;
     if (f.kind == "pct_frac" && f.maxv <= 1) f.maxv = 100;
     const std::string& k = f.key;
@@ -529,6 +559,10 @@ std::vector<CtrlField> standard_fields(const std::string& id) {
     } else if (id == "hummingbot-uniswap-ladder") {
         // UP buys the next larger clip and keeps the coins.
         // DOWN sells that same clip back. The pause is interval_sec.
+        // The token list itself is the registry plus the saved row.
+        CtrlField tok = mkf("token", "Token", "select", 1, 0, 1);
+        fs.push_back(tok);
+        fs.push_back(mkf("token_new", "New", "text", 1, 0, 1));
         CtrlField way = mkf("direction", "Direction", "select", 1, 0, 1);
         way.options = {"UP", "DOWN"};
         fs.push_back(way);
@@ -964,6 +998,7 @@ struct DeskUi {
     std::map<std::string, std::string> preset_by_bot;
     bool preset_open = false;
     bool dman_mode_open = false;
+    bool token_menu_open = false;
     bool preset_edit = false;
     std::string preset_buf;
     Rect preset_drop_r{};
@@ -1779,6 +1814,18 @@ struct DeskUi {
                 f.label = jt.key();
                 f.kind = jt.value().is_boolean() ? "bool" : "num";
                 fs.push_back(f);
+            }
+        }
+        if (b.id == "hummingbot-uniswap-ladder") {
+            for (auto& f : fs) {
+                if (f.key != "token") continue;
+                f.kind = "select";
+                if (b.controller.contains("tokens") && b.controller["tokens"].is_array()) {
+                    for (auto& t : b.controller["tokens"])
+                        if (t.is_string()) remember_addr(f.options, t.get<std::string>());
+                }
+                if (b.controller.contains("token") && b.controller["token"].is_string())
+                    remember_addr(f.options, b.controller["token"].get<std::string>());
             }
         }
         for (auto& f : fs) tune_field_range(f);
@@ -3338,6 +3385,10 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
             if (h.key == "rclose")
                 return "drag the close line. Right-click removes it. Test only. Positions stay.";
             return {};
+        case Hit::TokenPick:
+            if (h.key == "open") return "open the token list. No order.";
+            if (h.key == "new") return "type or paste another token. Enter saves it. No order.";
+            return "use this token. No order.";
         default:
             return {};
     }
@@ -4286,6 +4337,7 @@ int run_desk(FlaskApi& api) {
     std::string api_out;
     bool api_paste_wait = false;
     bool funds_paste_wait = false;
+    bool token_paste_wait = false;
     double api_blink = 0;
     XMapWindow(dpy, win);
     Cursor cur_arrow = XCreateFontCursor(dpy, XC_left_ptr);
@@ -4991,13 +5043,29 @@ int run_desk(FlaskApi& api) {
                             }
                             if (f.kind == "select") {
                                 if (colx) { colx = 0; iy += cellh; }
+                                std::string cur = json_preview(stored);
+                                if (cur.size() > 5) {
+                                    Rect row{np.x + 10, iy, np.w - 20, 36};
+                                    text(dpy, buf, gc, C.ab_muted, row.x, row.y + 12, ascii(f.label, 12));
+                                    text(dpy, buf, gc, C.gold, row.x, row.y + 28, fit_px(cur, row.w - 8));
+                                    if (bix >= 0) ui.hits.push_back({Hit::CtrlSel, bix, row, f.key});
+                                    iy += 40;
+                                    continue;
+                                }
                                 Rect row{np.x + 10, iy, np.w - 20, 20};
                                 text(dpy, buf, gc, C.ab_muted, row.x, row.y + 13, ascii(f.label, 12));
-                                std::string cur = json_preview(stored);
                                 Rect sv{row.x + row.w - 54, row.y, 50, 18};
                                 stroke(dpy, buf, gc, C.gold, sv);
                                 text(dpy, buf, gc, C.gold, sv.x + 8, sv.y + 13, ascii(cur, 5));
                                 if (bix >= 0) ui.hits.push_back({Hit::CtrlSel, bix, row, f.key});
+                                iy += 22;
+                                continue;
+                            }
+                            if (f.kind == "text") {
+                                if (colx) { colx = 0; iy += cellh; }
+                                Rect row{np.x + 10, iy, np.w - 20, 20};
+                                text(dpy, buf, gc, C.ab_muted, row.x, row.y + 13, ascii(f.label, 12));
+                                text(dpy, buf, gc, C.gold, row.x + 48, row.y + 13, "type on Hunters");
                                 iy += 22;
                                 continue;
                             }
@@ -6438,12 +6506,71 @@ int run_desk(FlaskApi& api) {
             int knob_bottom = main.y + main.h - 8 - log_block;
             int kx = x;
             ky = yy;
+            if (b->id == "hummingbot-uniswap-ladder") {
+                std::string cur;
+                std::vector<std::string> opts;
+                for (auto& f : fields) {
+                    if (f.key != "token") continue;
+                    opts = f.options;
+                }
+                if (b->controller.contains("token") && b->controller["token"].is_string())
+                    cur = b->controller["token"].get<std::string>();
+                if (cur.empty() && !opts.empty()) cur = opts.front();
+                int bw = std::min(inner, 460);
+                text(dpy, buf, gc, C.gold, x, yy, "Token");
+                yy += 16;
+                Rect md{x, yy, bw, 22};
+                fill(dpy, buf, gc, ui.token_menu_open ? C.gold : C.bg, md);
+                stroke(dpy, buf, gc, C.gold, md);
+                std::string shown = cur.empty() ? std::string("no token") : cur;
+                text(dpy, buf, gc, ui.token_menu_open ? C.bg : C.gold, md.x + 8, md.y + 15,
+                     fit_px(shown + "  v", bw - 16));
+                ui.hits.push_back({Hit::TokenPick, ui.sel, md, "open"});
+                yy += 26;
+                if (ui.token_menu_open) {
+                    if (opts.empty()) {
+                        text(dpy, buf, gc, C.muted, x, yy, "no token saved");
+                        yy += 18;
+                    }
+                    for (auto& opt : opts) {
+                        Rect row{x, yy, bw, 20};
+                        bool on = same_addr(opt, cur);
+                        fill(dpy, buf, gc, on ? C.gold : C.bg, row);
+                        stroke(dpy, buf, gc, C.gold, row);
+                        text(dpy, buf, gc, on ? C.bg : C.gold, row.x + 8, row.y + 14,
+                             fit_px(opt, bw - 16));
+                        ui.hits.push_back({Hit::TokenPick, ui.sel, row, opt});
+                        yy += 22;
+                    }
+                }
+                text(dpy, buf, gc, C.gold, x, yy, "New");
+                yy += 16;
+                Rect nb{x, yy, bw, 22};
+                bool editing = ui.knob_edit && ui.knob_edit_bot == ui.sel
+                    && ui.knob_edit_key == "token_new";
+                fill(dpy, buf, gc, C.bg, nb);
+                stroke(dpy, buf, gc, C.gold, nb);
+                if (editing) {
+                    std::string show = ui.knob_edit_buf;
+                    if (!ui.knob_edit_sel) show += "|";
+                    if (ui.knob_edit_sel)
+                        fill(dpy, buf, gc, C.gold, {nb.x + 4, nb.y + 3, nb.w - 8, nb.h - 6});
+                    text(dpy, buf, gc, ui.knob_edit_sel ? C.bg : C.green, nb.x + 8, nb.y + 15,
+                         fit_px(show.empty() ? std::string("|") : show, bw - 16));
+                } else {
+                    text(dpy, buf, gc, C.muted, nb.x + 8, nb.y + 15, "type or paste another token");
+                }
+                ui.hits.push_back({Hit::TokenPick, ui.sel, nb, "new"});
+                yy += 30;
+                ky = yy;
+            }
             const int boxw = 152;
             const int boxh = 50;
             const int boxgap = 10;
             int drawn = 0;
             for (auto& f : fields) {
-                if (f.key == "sendEvery2Win" || f.key == "leverage_tier") continue;
+                if (f.key == "sendEvery2Win" || f.key == "leverage_tier"
+                    || f.key == "token" || f.key == "token_new") continue;
                 if (kx + boxw > right) {
                     kx = x;
                     ky += boxh + boxgap;
@@ -7548,6 +7675,36 @@ int run_desk(FlaskApi& api) {
         }
         auto f = field_of(bix, key);
         if (f.key.empty()) return;
+        if (f.kind == "text" || key == "token_new") {
+            std::string addr = raw;
+            while (!addr.empty() && (addr.back() == ' ' || addr.back() == '\n' || addr.back() == '\r'))
+                addr.pop_back();
+            size_t sp = 0;
+            while (sp < addr.size() && (addr[sp] == ' ' || addr[sp] == '\n' || addr[sp] == '\r')) sp++;
+            if (sp) addr = addr.substr(sp);
+            if (!evm_addr(addr)) {
+                ui.say("token is 0x and 40 hex characters");
+                return;
+            }
+            if (bix < 0 || bix >= (int)ui.snap.bots.size()) return;
+            auto& b = ui.snap.bots[bix];
+            nlohmann::json list = nlohmann::json::array();
+            if (b.controller.contains("tokens") && b.controller["tokens"].is_array())
+                list = b.controller["tokens"];
+            bool have = false;
+            for (auto& t : list)
+                if (t.is_string() && same_addr(t.get<std::string>(), addr)) have = true;
+            if (!have) list.push_back(addr);
+            b.controller["tokens"] = list;
+            b.controller["token"] = addr;
+            b.controller["token_new"] = "";
+            ui.api->post_ctrl(b.id, "tokens", list);
+            ui.api->post_ctrl(b.id, "token", nlohmann::json(addr));
+            ui.say(ui.api->post_ctrl(b.id, "token_new", ""));
+            ui.say("token saved. No order.");
+            ui.refresh(false);
+            return;
+        }
         double v = 0;
         try { v = std::stod(raw); } catch (...) {
             ui.say("invalid number — knob unchanged");
@@ -7562,6 +7719,20 @@ int run_desk(FlaskApi& api) {
         char msg[96];
         snprintf(msg, sizeof(msg), "%s  %.2f  ·  typed  ·  chart follows", f.label.c_str(), v);
         ui.say(msg);
+    };
+    auto begin_token_edit = [&](int bix) {
+        if (bix < 0 || bix >= (int)ui.snap.bots.size()) return;
+        ui.knob_edit = true;
+        ui.knob_edit_bot = bix;
+        ui.knob_edit_key = "token_new";
+        ui.knob_edit_buf.clear();
+        ui.knob_edit_sel = true;
+        ui.knob_drag = false;
+        ui.knob_kind = "text";
+        ui.knob_focus_bot = bix;
+        ui.knob_focus_key = "token_new";
+        ui.token_menu_open = false;
+        ui.say("type or paste a token  ·  Enter saves  ·  Esc cancels  ·  no order");
     };
 
     auto show_pub = [&]() {
@@ -7748,7 +7919,9 @@ int run_desk(FlaskApi& api) {
                 if (e.xselection.property == None) {
                     if (ui.funds_edit) ui.say("clipboard empty");
                     else if (ui.api_edit) ui.say("clipboard empty — copy the API key, then Ctrl+V");
+                    else if (token_paste_wait) ui.say("clipboard empty");
                     funds_paste_wait = false;
+                    token_paste_wait = false;
                 } else {
                     Atom type = None;
                     int fmt = 0;
@@ -7759,11 +7932,21 @@ int run_desk(FlaskApi& api) {
                         std::string chunk(reinterpret_cast<char*>(data), static_cast<size_t>(n));
                         XFree(data);
                         if (funds_paste_wait) accept_funds_chars(chunk);
-                        else accept_api_chars(chunk);
+                        else if (token_paste_wait) {
+                            if (ui.knob_edit_sel) ui.knob_edit_buf.clear();
+                            ui.knob_edit_sel = false;
+                            for (unsigned char c : chunk) {
+                                if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+                                bool ok = evm_hex(static_cast<char>(c)) || c == 'x' || c == 'X';
+                                if (ok && ui.knob_edit_buf.size() < 42)
+                                    ui.knob_edit_buf.push_back(static_cast<char>(c));
+                            }
+                        } else accept_api_chars(chunk);
                         funds_paste_wait = false;
                         wipe_secret(chunk);
                     }
                     funds_paste_wait = false;
+                    token_paste_wait = false;
                 }
                 redraw();
             } else if (e.type == Expose) redraw();
@@ -7911,6 +8094,42 @@ int run_desk(FlaskApi& api) {
                         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
                             || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_';
                         if (ok && ui.preset_buf.size() < 24) ui.preset_buf.push_back(c);
+                    }
+                    redraw();
+                }
+                else if (ui.knob_edit && ui.knob_kind == "text") {
+                    char chs[8]{};
+                    int nch = XLookupString(&e.xkey, chs, 7, &ks, nullptr);
+                    bool ctrl = (e.xkey.state & ControlMask) != 0;
+                    bool shift = (e.xkey.state & ShiftMask) != 0;
+                    if (ks == XK_Escape) {
+                        commit_knob_edit(false);
+                    } else if (ks == XK_Return || ks == XK_KP_Enter) {
+                        commit_knob_edit(true);
+                    } else if (ks == XK_BackSpace || ks == XK_Delete) {
+                        if (ui.knob_edit_sel) {
+                            ui.knob_edit_buf.clear();
+                            ui.knob_edit_sel = false;
+                        } else if (!ui.knob_edit_buf.empty()) {
+                            ui.knob_edit_buf.pop_back();
+                        }
+                    } else if ((ctrl && (ks == XK_v || ks == XK_V)) || (nch == 1 && chs[0] == 22)) {
+                        token_paste_wait = true;
+                        XConvertSelection(dpy, atom_clip, atom_utf8, atom_paste, win, CurrentTime);
+                    } else if (shift && ks == XK_Insert) {
+                        token_paste_wait = true;
+                        XConvertSelection(dpy, XA_PRIMARY, atom_utf8, atom_paste, win, CurrentTime);
+                    } else if (!ctrl && nch == 1) {
+                        unsigned char c = static_cast<unsigned char>(chs[0]);
+                        bool ok = evm_hex(static_cast<char>(c)) || c == 'x' || c == 'X';
+                        if (ok) {
+                            if (ui.knob_edit_sel) {
+                                ui.knob_edit_buf.clear();
+                                ui.knob_edit_sel = false;
+                            }
+                            if (ui.knob_edit_buf.size() < 42)
+                                ui.knob_edit_buf.push_back(static_cast<char>(c));
+                        }
                     }
                     redraw();
                 }
@@ -8294,7 +8513,23 @@ int run_desk(FlaskApi& api) {
                         }
                         if (!on_menu) ui.dman_mode_open = false;
                     }
-                    if (ui.knob_edit) {
+                    if (ui.token_menu_open) {
+                        bool on_menu = false;
+                        for (auto& hh : ui.hits) {
+                            if (hh.kind == Hit::TokenPick && inside(hh.r, mx, my)) { on_menu = true; break; }
+                        }
+                        if (!on_menu) ui.token_menu_open = false;
+                    }
+                    if (ui.knob_edit && ui.knob_kind == "text") {
+                        bool on_same = false;
+                        for (auto& hh : ui.hits) {
+                            if (hh.kind == Hit::TokenPick && hh.key == "new" && inside(hh.r, mx, my)) {
+                                on_same = true;
+                                break;
+                            }
+                        }
+                        if (!on_same) commit_knob_edit(true);
+                    } else if (ui.knob_edit) {
                         bool on_same = false;
                         for (auto& hh : ui.hits) {
                             if (hh.kind != Hit::CtrlKnob || !inside(hh.r, mx, my)) continue;
@@ -8752,6 +8987,24 @@ int run_desk(FlaskApi& api) {
                                     nlohmann::json val = f.options[idx];
                                     try { val = std::stod(f.options[idx]); } catch (...) {}
                                     ui.say(ui.api->post_ctrl(b.id, h.key, val));
+                                    ui.refresh(false);
+                                }
+                            }
+                            redraw();
+                        } else if (h.kind == Hit::TokenPick) {
+                            if (h.i >= 0 && h.i < (int)ui.snap.bots.size()) {
+                                auto& b = ui.snap.bots[h.i];
+                                if (h.key == "open") {
+                                    ui.token_menu_open = !ui.token_menu_open;
+                                } else if (h.key == "new") {
+                                    begin_token_edit(h.i);
+                                } else if (evm_addr(h.key)) {
+                                    ui.token_menu_open = false;
+                                    b.controller["token"] = h.key;
+                                    std::string msg = ui.api->post_ctrl(b.id, "token", nlohmann::json(h.key));
+                                    if (msg.find("saved") != std::string::npos)
+                                        msg = "token saved. No order.";
+                                    ui.say(msg);
                                     ui.refresh(false);
                                 }
                             }
