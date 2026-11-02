@@ -34,6 +34,7 @@
 #include <sstream>
 #include <vector>
 #include <unistd.h>
+#include <csignal>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -1712,6 +1713,102 @@ static bool hl_cash_of(const std::string& addr, double& equity, double& free, js
     return true;
 }
 
+static bool ladder_pid_alive(const Brain& br) {
+    std::ifstream in(join(br.conf, "uniswap_ladder.pid"));
+    long pid = 0;
+    in >> pid;
+    if (pid <= 1) return false;
+    return kill(static_cast<pid_t>(pid), 0) == 0;
+}
+
+// The ladder has no container. Read Robinhood Chain into the status file
+// so the desk can show the wallet. Skip the read while a step holds the lock.
+static void ladder_refresh_book(const Brain& br) {
+    static std::mutex mu;
+    static std::time_t last = 0;
+    std::time_t now = std::time(nullptr);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (now - last < 15) return;
+        last = now;
+    }
+    if (ladder_pid_alive(br)) return;
+    std::string script = join(dirname_of(br.conf), "scripts/uniswap_ladder.py");
+    std::string cmd = "python3 \"" + script + "\" --book >/tmp/uniswap-ladder-book.log 2>&1";
+    std::system(cmd.c_str());
+}
+
+static json ladder_step_json(const std::string& raw) {
+    std::string line;
+    std::istringstream in(raw);
+    std::string row;
+    while (std::getline(in, row)) {
+        if (!row.empty() && row.front() == '{') line = row;
+    }
+    if (line.empty()) return json::object();
+    try { return json::parse(line); }
+    catch (...) { return json::object(); }
+}
+
+static json api_ladder_post(const Brain& br, const json& data) {
+    if (jstr(data, "id") != "hummingbot-uniswap-ladder")
+        return {{"ok", false}, {"closes", false}, {"error", "not the uniswap ladder"}};
+    std::string op = jstr(data, "op");
+    if (op.empty()) op = "start";
+    std::string script = join(dirname_of(br.conf), "scripts/uniswap_ladder.py");
+    if (op == "stop" || op == "reset") {
+        std::ifstream in(join(br.conf, "uniswap_ladder.pid"));
+        long pid = 0;
+        in >> pid;
+        if (pid > 1) kill(static_cast<pid_t>(pid), SIGTERM);
+        std::remove(join(br.conf, "uniswap_ladder.pid").c_str());
+        if (op == "stop") {
+            return {{"ok", true}, {"closes", false},
+                    {"message", "Ladder stopped. Coins stay. No further clips."}};
+        }
+        // Wait out any clip that already started, then zero the rung under the lock.
+        std::string reset = "python3 \"" + script + "\" --reset 2>>/tmp/uniswap-ladder-step.log";
+        json step = ladder_step_json(slurp_cmd(reset.c_str(), 100000));
+        if (!step.is_object() || step.empty() || !jbool(step, "ok", false))
+            return {{"ok", false}, {"closes", false},
+                    {"error", jstr(step, "error", "ladder reset failed")}};
+        return {{"ok", true}, {"closes", false}, {"sent", false},
+                {"message", "Ladder reset to zero. Coins stay."}};
+    }
+    // Manual BITCOIN to MSTR. 20 or 50 only. Does not step the ladder or move the rung.
+    if (op == "sell20" || op == "sell50") {
+        if (ladder_pid_alive(br))
+            return {{"ok", false}, {"closes", false},
+                    {"error", "Stop the ladder first. No swap."}};
+        const char* pct = op == "sell50" ? "50" : "20";
+        std::string cmd = "python3 \"" + script + "\" --sell-token " + pct
+            + " 2>>/tmp/uniswap-ladder-step.log";
+        json step = ladder_step_json(slurp_cmd(cmd.c_str(), 100000));
+        if (!step.is_object() || step.empty())
+            return {{"ok", false}, {"closes", false}, {"error", "ladder sell returned nothing"}};
+        std::string note = jstr(step, "note");
+        if (note.empty()) note = jstr(step, "error", "ladder sell finished");
+        return {{"ok", jbool(step, "ok", false)}, {"closes", false},
+                {"sent", jbool(step, "sent")}, {"message", note}};
+    }
+    if (ladder_pid_alive(br))
+        return {{"ok", false}, {"closes", false},
+                {"error", "Ladder is already stepping."}};
+    std::string cmd = "python3 \"" + script + "\" --step 2>>/tmp/uniswap-ladder-step.log";
+    json step = ladder_step_json(slurp_cmd(cmd.c_str(), 100000));
+    if (!step.is_object() || step.empty())
+        return {{"ok", false}, {"closes", false}, {"error", "ladder step returned nothing"}};
+    if (jbool(step, "continue")) {
+        std::string spawn = "setsid nohup python3 \"" + script
+            + "\" --continue >>/tmp/uniswap-ladder-run.log 2>&1 </dev/null &";
+        std::system(spawn.c_str());
+    }
+    std::string note = jstr(step, "note");
+    if (note.empty()) note = jstr(step, "error", "ladder step finished");
+    return {{"ok", jbool(step, "ok", false)}, {"closes", false}, {"sent", jbool(step, "sent")},
+            {"message", note}};
+}
+
 static json api_home(const Brain& br) {
     json bots = json::array();
     json positions = json::array();
@@ -1731,6 +1828,12 @@ static json api_home(const Brain& br) {
         std::string id = jstr(h, "id");
         if (!valid_id(id)) continue;
         json st = basename_json(br, jstr(h, "status_file"));
+        bool ladder = id == "hummingbot-uniswap-ladder";
+        if (ladder) {
+            ladder_refresh_book(br);
+            json fresh = basename_json(br, jstr(h, "status_file"));
+            if (fresh.is_object() && !fresh.empty()) st = fresh;
+        }
         if (sqlst.contains(id) && sqlst[id].is_object()) {
             std::string sql_ts = jstr(sqlst[id], "ts");
             std::string file_ts = jstr(st, "ts");
@@ -1738,9 +1841,11 @@ static json api_home(const Brain& br) {
                 st = sqlst[id];
         }
         bool running = docker_running(id);
+        if (ladder && ladder_pid_alive(br)) running = true;
         bool deactivated = docker_paused(id);
         bool ready = jbool(st, "ready", true);
         bool ok = running && !deactivated && ready && jbool(st, "wallet_ok", true);
+        if (ladder) ok = !deactivated && jbool(st, "wallet_ok", false);
         if (jstr(h, "kind") == "copy" && st.contains("connector_ready"))
             ok = running && !deactivated && jbool(st, "connector_ready", false);
 
@@ -1831,12 +1936,13 @@ static json api_home(const Brain& br) {
         // A down hunter's status file is not cash. A controller with no status
         // file still holds the wired pool, including after a reboot stops it.
         bool pool_cash = false;
-        if (!live) {
+        if (!live && !ladder) {
             equity = 0;
             free = 0;
             upnl = 0;
             npos = 0;
         }
+        if (ladder) pool_cash = true;
         if (!deactivated && !jhas(st, "equity_usd") && !jhas(st, "equity")) {
             auto nit = wired.find(id);
             if (nit != wired.end()) {
@@ -3274,6 +3380,9 @@ std::string Brain::handle(const std::string& method, const std::string& path,
                 out = api_sl_post(*this, parse_body(body));
             } else if (path == "/api/home/restart") {
                 out = api_restart_post(parse_body(body));
+            } else if (path == "/api/home/ladder") {
+                out = api_ladder_post(*this, parse_body(body));
+                if (!out.value("ok", false)) status = 400;
             } else if (path == "/api/home/desk_bias") {
                 out = api_desk_bias_post(*this, parse_body(body));
             } else if (path == "/api/wire/pack") {
