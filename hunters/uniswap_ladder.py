@@ -60,6 +60,8 @@ NATIVE_MARK = ""
 # clip: 0.0059 ETH left only 0.0029 spendable, and that quote could not buy
 # the $8.33 of MSTR. 0.0005 ETH still covers a gas spike.
 GAS_RESERVE_ETH = 0.0005
+# One clip's gas is about 0.000006 ETH. This floor covers a few clips.
+GAS_TX_ETH = 0.00002
 # $5/$5/$20 is about $50. Cap the ETH swap so that ladder fits and gas remains.
 MAX_FUND_ETH = 0.024
 FUND_BUFFER = 1.15
@@ -398,41 +400,51 @@ def cover_state(plan: dict, book: dict) -> dict:
     mstr_usd = float(book.get("mstr_usd") or 0)
     token_usd = float(book.get("token_usd") or 0)
     eth = float(book.get("eth") or 0)
+    eth_usd = float(book.get("eth_usd") or 0)
     spendable = max(0.0, eth - GAS_RESERVE_ETH)
     cap = spendable if spendable < MAX_FUND_ETH else MAX_FUND_ETH
     eth_buy = cap * eth_px * COVER_HAIRCUT if eth_px > 0 else 0.0
     buy_have = mstr_usd + eth_buy
     action = plan.get("next_action")
     nxt = float(plan.get("next_clip_usd") or 0)
+    gas_ok = eth + 1e-12 >= GAS_TX_ETH
     if action == "buy":
-        next_ok = buy_have + 0.009 >= nxt
+        next_ok = gas_ok and buy_have + 0.009 >= nxt
     elif action == "sell":
-        next_ok = token_usd + 0.009 >= nxt
+        next_ok = gas_ok and token_usd + 0.009 >= nxt
     else:
-        next_ok = True
-    buys_ok = buy_have + 0.009 >= buy_need
-    sells_ok = token_usd + 0.009 >= sell_need
+        next_ok = gas_ok
+    buys_ok = gas_ok and buy_have + 0.009 >= buy_need
+    sells_ok = gas_ok and token_usd + 0.009 >= sell_need
     symbol = str(plan.get("symbol") or "token")
     if full_sell > 0 and token_usd + 0.009 >= full_sell:
         sell_txt = f"{symbol} ${token_usd:.2f} covers every sell"
     else:
         sell_txt = f"{symbol} ${token_usd:.2f}/${sell_need:.2f} sells"
-    line = f"MSTR ${buy_have:.2f}/${buy_need:.2f} buys, {sell_txt}"
-    if buys_ok and sells_ok:
+    gas_txt = f"ETH ${eth_usd:.2f} gas {'ok' if gas_ok else 'short'}"
+    mstr_txt = f"MSTR ${mstr_usd:.2f} on hand, ${buy_have:.2f} buy power/${buy_need:.2f} buys"
+    line = f"{gas_txt}. {mstr_txt}. {sell_txt}"
+    if not gas_ok:
+        line += ". Next trade needs ETH for gas."
+        short = f"ETH gas short, MSTR ${mstr_usd:.2f}"
+    elif buys_ok and sells_ok:
         line += ". Trades ok."
-        short = f"MSTR ${buy_have:.2f}/${buy_need:.2f} ok"
+        short = f"ETH gas ok, MSTR ${mstr_usd:.2f} ok"
     elif next_ok:
         line += ". Next trade ok."
-        short = f"MSTR ${buy_have:.2f}/${buy_need:.2f} next ok"
+        short = f"ETH gas ok, MSTR ${mstr_usd:.2f}, next ok"
     else:
         line += ". Next trade needs more."
-        short = f"MSTR ${buy_have:.2f}/${buy_need:.2f} short"
+        short = f"ETH gas ok, MSTR ${mstr_usd:.2f} short"
     return {
         "buy_have_usd": round(buy_have, 2),
         "buy_need_usd": round(buy_need, 2),
         "sell_have_usd": round(token_usd, 2),
         "sell_need_usd": round(sell_need, 2),
         "sell_ladder_usd": round(full_sell, 2),
+        "mstr_usd": round(mstr_usd, 2),
+        "eth_usd": round(eth_usd, 2),
+        "gas_ok": gas_ok,
         "buys_ok": buys_ok,
         "sells_ok": sells_ok,
         "next_ok": next_ok,
@@ -1112,6 +1124,12 @@ def one_step() -> dict:
                 f"No swap: need {need:.6f} {unit} for ${clip:.2f}, wallet has {have:.6f}.",
             )
             return {"ok": False, "sent": False, "continue": False, "note": status["note"]}
+        if float(book.get("eth") or 0) + 1e-12 < GAS_TX_ETH:
+            status = write_status(
+                plan, address, book,
+                f"No swap: {float(book.get('eth') or 0):.6f} ETH is under the {GAS_TX_ETH:.5f} ETH gas floor.",
+            )
+            return {"ok": False, "sent": funded_sent, "continue": False, "note": status["note"]}
         amount = int(need * 1e18)
         if amount < 1:
             status = write_status(plan, address, book, "clip is too small to send.")
