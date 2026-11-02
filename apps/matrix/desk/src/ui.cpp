@@ -32,6 +32,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <time.h>
 #include <unistd.h>
@@ -113,6 +114,8 @@ void hide_paused_funds(DeskSnap& snap) {
             b.n_pos = 0;
             b.health = "deactivated";
             b.health_reason = "deactivated - 0 Hyperliquid IP tokens, positions stay on the exchange";
+        } else if (b.id == "hummingbot-uniswap-ladder") {
+            // Robinhood balances stay on the card when the ladder is idle.
         } else if (!b.running && !b.pool_cash) {
             b.equity = 0;
             b.free_usd = 0;
@@ -582,6 +585,144 @@ double snap_ctrl(double v, double minv, double maxv, double step) {
     return v;
 }
 
+// One wheel tick or arrow. Shift is the fine step. First $ used to move by
+// $0.01 while the dial printed one decimal, so a reduction looked frozen.
+double knob_nudge(const CtrlField& f, bool fine) {
+    if (f.key == "first_usd" || f.key == "step_usd") return fine ? 0.01 : 0.05;
+    if (f.key == "top_usd") return fine ? 0.05 : 0.25;
+    double st = f.step > 0 ? f.step : 1;
+    if (fine) st *= 0.1;
+    return st;
+}
+
+std::string ladder_next_line(const nlohmann::json& ctrl, int rung, const std::string& dir_fallback) {
+    auto num = [&](const char* key, double fallback) {
+        if (!ctrl.is_object() || !ctrl.contains(key) || !ctrl[key].is_number()) return fallback;
+        return ctrl[key].get<double>();
+    };
+    double first = num("first_usd", 0.05);
+    double step = num("step_usd", 0.05);
+    double top = num("top_usd", 1.0);
+    if (step < 0.01) step = 0.01;
+    if (top < first) top = first;
+    std::string dir = dir_fallback.empty() ? "UP" : dir_fallback;
+    if (ctrl.is_object() && ctrl.contains("direction") && ctrl["direction"].is_string())
+        dir = ctrl["direction"].get<std::string>();
+    for (char& c : dir)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (dir != "DOWN") dir = "UP";
+    std::vector<double> clips;
+    double x = std::round(first * 100.0) / 100.0;
+    double top_r = std::round(top * 100.0) / 100.0;
+    double step_r = std::round(step * 100.0) / 100.0;
+    for (int guard = 0; x <= top_r + 1e-9 && guard < 400; ++guard) {
+        clips.push_back(x);
+        x = std::round((x + step_r) * 100.0) / 100.0;
+    }
+    char buf[96];
+    if (clips.empty()) return "no clips. set First $, Step $, and Top $.";
+    if (dir == "DOWN") {
+        if (rung <= 0) return "DOWN has nothing to sell yet.";
+        int i = std::min(rung, static_cast<int>(clips.size())) - 1;
+        snprintf(buf, sizeof(buf), "DOWN next sell $%.2f", clips[static_cast<size_t>(i)]);
+        return buf;
+    }
+    if (rung >= static_cast<int>(clips.size())) return "UP is at the top. Coins stay.";
+    snprintf(buf, sizeof(buf), "UP next buy $%.2f    rung %d of %d",
+             clips[static_cast<size_t>(rung)], rung, static_cast<int>(clips.size()));
+    return buf;
+}
+
+// The book refresh keeps a refused start in the status note. Pull that sentence
+// so the hunters card can show it after the toast is gone.
+std::string ladder_hold_line() {
+    std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    nlohmann::json j;
+    try { j = nlohmann::json::parse(ss.str()); }
+    catch (...) { return {}; }
+    if (!j.is_object() || !j.contains("note") || !j["note"].is_string()) return {};
+    std::string note = j["note"].get<std::string>();
+    const char* marks[] = {
+        "No swap", "too little", "not quoted", "not confirmed", "rejected", "balance read failed"
+    };
+    std::string chunk;
+    auto hit = [&](std::string text) {
+        auto a = text.find_first_not_of(' ');
+        if (a == std::string::npos) return false;
+        text = text.substr(a);
+        for (const char* m : marks)
+            if (text.find(m) != std::string::npos) return true;
+        return false;
+    };
+    for (size_t i = 0; i < note.size(); ++i) {
+        bool boundary = note[i] == '.' && (i + 1 == note.size() || note[i + 1] == ' ');
+        if (!boundary) {
+            chunk.push_back(note[i]);
+            continue;
+        }
+        if (hit(chunk)) return chunk;
+        chunk.clear();
+    }
+    if (hit(chunk)) return chunk;
+    return {};
+}
+
+// Cover is written by the ladder script. It is not a refusal.
+struct LadderCoverView {
+    std::string line;
+    std::string brief;
+    int kind = 0; // 0 hidden, 1 both sides, 2 next trade, 3 short
+};
+
+LadderCoverView ladder_cover_view() {
+    LadderCoverView out;
+    std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    nlohmann::json j;
+    try { j = nlohmann::json::parse(ss.str()); }
+    catch (...) { return out; }
+    if (!j.is_object() || !j.contains("cover") || !j["cover"].is_object()) return out;
+    const auto& c = j["cover"];
+    if (c.contains("line") && c["line"].is_string()) out.line = c["line"].get<std::string>();
+    if (c.contains("short") && c["short"].is_string()) out.brief = c["short"].get<std::string>();
+    if (out.brief.empty()) out.brief = out.line;
+    if (out.line.empty()) return out;
+    bool next_ok = c.contains("next_ok") && c["next_ok"].is_boolean() && c["next_ok"].get<bool>();
+    bool buys_ok = c.contains("buys_ok") && c["buys_ok"].is_boolean() && c["buys_ok"].get<bool>();
+    bool sells_ok = c.contains("sells_ok") && c["sells_ok"].is_boolean() && c["sells_ok"].get<bool>();
+    if (next_ok && buys_ok && sells_ok) out.kind = 1;
+    else if (next_ok) out.kind = 2;
+    else out.kind = 3;
+    return out;
+}
+
+// The continue loop writes this file. --step does not, so a click also arms the desk.
+bool ladder_pid_on() {
+    std::ifstream in(desk_repo() + "/conf/uniswap_ladder.pid");
+    if (!in) return false;
+    long pid = 0;
+    in >> pid;
+    if (pid <= 1) return false;
+    return kill(static_cast<pid_t>(pid), 0) == 0;
+}
+
+// A funded clip can mention a refusal and still have swapped. That one stays started.
+bool ladder_start_refused(const std::string& msg) {
+    if (msg.find("bought") != std::string::npos) return false;
+    if (msg.find("swapped") != std::string::npos) return false;
+    if (msg.find("sold") != std::string::npos) return false;
+    const char* marks[] = {
+        "No swap", "too little", "not quoted", "not confirmed", "rejected",
+        "failed", "error", "balance read failed", "returned nothing", "WRITE MODE"
+    };
+    for (const char* m : marks)
+        if (msg.find(m) != std::string::npos) return true;
+    return false;
+}
+
 nlohmann::json store_ctrl(const CtrlField& f, double display) {
     double v = snap_ctrl(display, f.minv, f.maxv, f.step);
     if (f.kind == "bool") return v >= 0.5;
@@ -968,6 +1109,9 @@ struct DeskUi {
     double toast_until = 0;
     std::string arm_key;
     double arm_until = 0;
+    // post_ladder blocks this thread. Arm first so the paint shows STARTED during the clip.
+    bool ladder_armed = false;
+    double ladder_arm_until = 0;
     std::string hover_tip;
     Rect hover_r{};
     int hover_bot = -1;
@@ -1085,6 +1229,11 @@ struct DeskUi {
         timespec ts{};
         clock_gettime(CLOCK_MONOTONIC, &ts);
         return ts.tv_sec + ts.tv_nsec / 1e9;
+    }
+
+    bool ladder_mark_on() {
+        if (ladder_pid_on()) return true;
+        return ladder_armed && now() < ladder_arm_until;
     }
 
     void say(const std::string& s) {
@@ -3002,6 +3151,31 @@ void text(Display* d, Drawable dr, GC gc, unsigned long c, int x, int y, const s
     XDrawString(d, dr, gc, x, y, a.c_str(), static_cast<int>(a.size()));
 }
 
+// Token amounts on the ladder controller. Thousands get commas. No scientific notation.
+std::string fmt_holdings(double v) {
+    char raw[64];
+    double a = std::fabs(v);
+    if (a >= 1000.0) snprintf(raw, sizeof(raw), "%.2f", v);
+    else if (a >= 1.0) snprintf(raw, sizeof(raw), "%.4f", v);
+    else snprintf(raw, sizeof(raw), "%.6f", v);
+    std::string s = raw;
+    auto dot = s.find('.');
+    std::string ip = dot == std::string::npos ? s : s.substr(0, dot);
+    std::string fp = dot == std::string::npos ? std::string() : s.substr(dot);
+    bool neg = !ip.empty() && ip[0] == '-';
+    if (neg) ip.erase(ip.begin());
+    std::string grouped;
+    int n = 0;
+    for (int i = static_cast<int>(ip.size()) - 1; i >= 0; --i) {
+        if (n && n % 3 == 0) grouped.push_back(',');
+        grouped.push_back(ip[static_cast<size_t>(i)]);
+        n++;
+    }
+    std::reverse(grouped.begin(), grouped.end());
+    if (neg) grouped.insert(grouped.begin(), '-');
+    return grouped + fp;
+}
+
 // State view on the hunter button. Red = deactivated (0 HL IP). Green = active.
 // words=false keeps the color and the click, and draws no DEACTIVATED / ACTIVE label.
 void draw_ip_btn(Display* d, Drawable dr, GC gc, const Colors& C, const Rect& gate,
@@ -3038,7 +3212,7 @@ unsigned long pos_pnl_col(const Colors& C, const Position& p) {
 void fmt_knob_lim(const CtrlField& f, double v, char* b, size_t n) {
     if (f.key == "close_px" || f.kind == "price_pct" || f.key == "scale_x") snprintf(b, n, "%.2f", v);
     else if (f.kind == "pct_frac" && f.step < 1) snprintf(b, n, "%.2f", v);
-    else if (f.step < 1) snprintf(b, n, "%.1f", v);
+    else if (f.step < 1) snprintf(b, n, "%.2f", v);
     else snprintf(b, n, "%.0f", v);
 }
 
@@ -3243,8 +3417,17 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
         case Hit::Restart: {
             std::string n = (h.i >= 0 && h.i < (int)ui.snap.bots.size()) ? ui.snap.bots[h.i].name : "hunter";
             if (h.i >= 0 && h.i < (int)ui.snap.bots.size()
-                && ui.snap.bots[h.i].id == "hummingbot-uniswap-ladder")
-                return "Uniswap Ladder stays off. Knobs save. No order.";
+                && ui.snap.bots[h.i].id == "hummingbot-uniswap-ladder") {
+                if (h.key == "stop")
+                    return "stop this ladder only. Other hummingbots stay up. Coins already bought stay.";
+                if (h.key == "reset")
+                    return "reset the ladder to the first clip. Coins stay. Does not buy or sell.";
+                if (h.key == "sell20")
+                    return "sell 20% of the BITCOIN token for MSTR. The rung stays. Does not start the ladder.";
+                if (h.key == "sell50")
+                    return "sell 50% of the BITCOIN token for MSTR. The rung stays. Does not start the ladder.";
+                return "start this ladder only. Other hummingbots stay up. Covers MSTR for the buys and the token for the sells, then the next clip.";
+            }
             if (h.key == "start")
                 return "start " + n + ". Positions stay. Does not move funds.";
             return "restart " + n + " — positions stay on Hyperliquid";
@@ -5676,9 +5859,15 @@ int run_desk(FlaskApi& api) {
             if (ui.snap.bots.empty())
                 text(dpy, buf, gc, C.rose, list.x + 10, y + 20, "no hunters in snapshot");
             for (int i = 0; i < static_cast<int>(ui.snap.bots.size()); ++i) {
-                const int card_h = 76;
-                if (y + card_h > list.y + list.h) break;
                 auto& b = ui.snap.bots[i];
+                bool ladder_card = b.id == "hummingbot-uniswap-ladder";
+                std::string hold = ladder_card ? ladder_hold_line() : std::string();
+                LadderCoverView cov = ladder_card ? ladder_cover_view() : LadderCoverView();
+                int extra = 0;
+                if (!cov.brief.empty()) extra += 16;
+                if (!hold.empty()) extra += 16;
+                const int card_h = 76 + extra;
+                if (y + card_h > list.y + list.h) break;
                 Rect r{list.x + 1, y, lw - 2, card_h - 2};
                 unsigned long col = parse_hex(dpy, cm, b.color, C.green);
                 bool hot = (i == ui.hover_bot);
@@ -5688,7 +5877,22 @@ int run_desk(FlaskApi& api) {
                 stroke(dpy, buf, gc, b.deactivated ? C.rose
                         : (hot ? col : (i == ui.sel ? C.gold : C.border)), r);
                 fill(dpy, buf, gc, col, {r.x, r.y, 4, r.h});
-                XSetForeground(dpy, gc, b.deactivated ? C.rose : (b.running ? C.green : C.rose));
+                const char* ladder_state = nullptr;
+                unsigned long dotc = b.deactivated ? C.rose : (b.running ? C.green : C.rose);
+                bool ladder_on = ladder_card && !b.deactivated && (b.running || ui.ladder_mark_on());
+                if (ladder_card && !b.deactivated) {
+                    if (ladder_on) {
+                        dotc = C.green;
+                        ladder_state = "STARTED";
+                    } else if (b.ok) {
+                        dotc = C.gold;
+                        ladder_state = "LADDER READY";
+                    } else {
+                        dotc = C.rose;
+                        ladder_state = "LADDER DOWN";
+                    }
+                }
+                XSetForeground(dpy, gc, dotc);
                 XFillArc(dpy, buf, gc, r.x + 12, r.y + 8, 10, 10, 0, 360 * 64);
                 char slb[16];
                 sl_now_label(b.sl_roe, slb, sizeof(slb));
@@ -5703,18 +5907,42 @@ int run_desk(FlaskApi& api) {
                 std::string live_coin;
                 bool has_roe = bot_live_roe(b, ui.snap, live_roe, live_coin);
                 char eline[80];
-                if (has_roe)
+                if (ladder_state)
+                    snprintf(eline, sizeof(eline), "%s   %s", money(b.equity).c_str(), ladder_state);
+                else if (has_roe)
                     snprintf(eline, sizeof(eline), "%s  ROE %+.1f%%", money(b.equity).c_str(), live_roe);
                 else
                     snprintf(eline, sizeof(eline), "%s   pos %d", money(b.equity).c_str(), b.n_pos);
-                text(dpy, buf, gc, has_roe && live_roe < 0 ? C.rose : C.cyan, r.x + 28, r.y + 40,
-                     fit_px(eline, r.w - 36));
+                text(dpy, buf, gc, ladder_state ? dotc : (has_roe && live_roe < 0 ? C.rose : C.cyan),
+                     r.x + 28, r.y + 40, fit_px(eline, r.w - 36));
+                int btn_y = r.y + 50;
+                int line_y = r.y + 54;
+                if (!cov.brief.empty()) {
+                    unsigned long cc = cov.kind == 1 ? C.green : (cov.kind == 3 ? C.rose : C.gold);
+                    text(dpy, buf, gc, cc, r.x + 28, line_y, fit_px(cov.brief, r.w - 36));
+                    line_y += 16;
+                    btn_y += 16;
+                }
+                if (!hold.empty()) {
+                    text(dpy, buf, gc, C.rose, r.x + 28, line_y, fit_px(hold, r.w - 36));
+                    btn_y += 16;
+                }
                 ui.hits.push_back({Hit::Hunter, i, r});
-                Rect lch{r.x + 28, r.y + 50, 62, 18};
+                Rect lch{r.x + 28, btn_y, 62, 18};
                 if (lch.x + lch.w <= r.x + r.w - 4) {
                     stroke(dpy, buf, gc, C.gold, lch);
                     text(dpy, buf, gc, C.gold, lch.x + 8, lch.y + 13, "Chart");
                     ui.hits.push_back({Hit::Chart, i, lch, follow_coin(b, ui.snap)});
+                }
+                if (ladder_card && !b.deactivated) {
+                    bool stopping = ladder_on;
+                    Rect st{r.x + 98, btn_y, 64, 18};
+                    if (st.x + st.w <= r.x + r.w - 4) {
+                        stroke(dpy, buf, gc, stopping ? C.amber : C.gold, st);
+                        text(dpy, buf, gc, stopping ? C.amber : C.gold, st.x + 10, st.y + 13,
+                             stopping ? "STOP" : "START");
+                        ui.hits.push_back({Hit::Restart, i, st, stopping ? "stop" : "start"});
+                    }
                 }
                 y += card_h;
             }
@@ -5735,16 +5963,38 @@ int run_desk(FlaskApi& api) {
             int right = main.x + main.w - 12;
             int inner = std::max(80, right - x);
             int yy = main.y + 20;
+            bool ladder_on = b->id == "hummingbot-uniswap-ladder" && !b->deactivated
+                && (b->running || ui.ladder_mark_on());
 
             const char* health = b->deactivated ? "0 HL IP" : (b->ok ? "HEALTH ok" : "HEALTH issue");
             const char* run = b->deactivated ? "DEACTIVATED" : (b->running ? "ACTIVE" : "OFF");
+            unsigned long run_c = b->deactivated ? C.rose : (b->running ? C.green : C.rose);
+            if (b->id == "hummingbot-uniswap-ladder" && !b->deactivated) {
+                if (ladder_on) {
+                    run = "STARTED";
+                    run_c = C.green;
+                } else if (b->ok) {
+                    run = "LADDER READY";
+                    run_c = C.gold;
+                } else {
+                    run = "LADDER DOWN";
+                    run_c = C.rose;
+                }
+            }
             int health_w = static_cast<int>(strlen(health)) * CHAR_W;
             int run_w = static_cast<int>(strlen(run)) * CHAR_W;
-            unsigned long run_c = b->deactivated ? C.rose : (b->running ? C.green : C.rose);
             text(dpy, buf, gc, col, x, yy, fit_px(b->name, inner - health_w - run_w - 24));
             text(dpy, buf, gc, b->deactivated ? C.rose : (b->ok ? C.green : C.rose),
                  right - run_w - health_w - 8, yy, health);
-            text(dpy, buf, gc, run_c, right - run_w, yy, run);
+            if (b->id == "hummingbot-uniswap-ladder" && !b->deactivated) {
+                Rect pill{right - run_w - 10, yy - 14, run_w + 14, 18};
+                if (ladder_on || b->ok) fill(dpy, buf, gc, run_c, pill);
+                stroke(dpy, buf, gc, run_c, pill);
+                text(dpy, buf, gc, (ladder_on || b->ok) ? C.bg : run_c,
+                     right - run_w - 3, yy, run);
+            } else {
+                text(dpy, buf, gc, run_c, right - run_w, yy, run);
+            }
             {
                 std::string fc = follow_coin(*b, ui.snap);
                 Rect hch{right - run_w - health_w - 8 - 70, yy - 14, 62, 18};
@@ -5769,15 +6019,60 @@ int run_desk(FlaskApi& api) {
             }
             {
                 bool de = b->deactivated;
+                bool ladder = b->id == "hummingbot-uniswap-ladder";
                 bool down = !de && !b->running;
-                Rect gate{x, yy, 132, 22};
-                draw_ip_btn(dpy, buf, gc, C, gate, de, b->running, ui.hits, ui.sel);
+                Rect gate{x, yy, ladder && !de ? 148 : 132, 22};
                 int note_x = gate.x + gate.w + 10;
                 const char* note = de
                     ? "red - 0 HL IP. Spring does not touch positions."
-                    : (b->running
+                    : (ladder
+                        ? (ladder_on
+                            ? "STOP ends this ladder only. Other hummingbots stay up. Coins stay."
+                            : "START runs this ladder only. Other hummingbots stay up.")
+                        : (b->running
                         ? "green - active. Spring does not touch positions."
-                        : "container is down. START loads it. Positions stay.");
+                        : "container is down. START loads it. Positions stay."));
+                unsigned long note_c = de ? C.rose : (b->running ? C.green : C.muted);
+                if (ladder && !de) {
+                    const char* stlab = ladder_on ? "STARTED" : (b->ok ? "LADDER READY" : "LADDER DOWN");
+                    unsigned long stc = ladder_on ? C.green : (b->ok ? C.gold : C.rose);
+                    if (ladder_on || b->ok) fill(dpy, buf, gc, stc, gate);
+                    stroke(dpy, buf, gc, stc, gate);
+                    int tw = static_cast<int>(strlen(stlab)) * CHAR_W;
+                    text(dpy, buf, gc, (ladder_on || b->ok) ? C.bg : stc,
+                         gate.x + std::max(4, (gate.w - tw) / 2), gate.y + 16, stlab);
+                    note_c = stc;
+                    bool stopping = ladder_on;
+                    Rect st{gate.x + gate.w + 8, yy, 64, 22};
+                    Rect rz{st.x + st.w + 8, yy, 78, 22};
+                    if (st.x + st.w < right - 8) {
+                        stroke(dpy, buf, gc, stopping ? C.amber : C.gold, st);
+                        text(dpy, buf, gc, stopping ? C.amber : C.gold, st.x + 8, st.y + 16,
+                             stopping ? "STOP" : "START");
+                        ui.hits.push_back({Hit::Restart, ui.sel, st, stopping ? "stop" : "start"});
+                        note_x = st.x + st.w + 8;
+                    }
+                    if (rz.x + rz.w < right - 8) {
+                        stroke(dpy, buf, gc, C.cyan, rz);
+                        text(dpy, buf, gc, C.cyan, rz.x + 8, rz.y + 16, "Reset 0");
+                        ui.hits.push_back({Hit::Restart, ui.sel, rz, "reset"});
+                        note_x = rz.x + rz.w + 8;
+                    }
+                    std::string hold = ladder_hold_line();
+                    LadderCoverView cov = ladder_cover_view();
+                    int drop = 0;
+                    if (!cov.line.empty()) {
+                        unsigned long cc = cov.kind == 1 ? C.green : (cov.kind == 3 ? C.rose : C.gold);
+                        text(dpy, buf, gc, cc, x, yy + 40, fit_px(cov.line, inner));
+                        drop += 18;
+                    }
+                    if (!hold.empty()) {
+                        text(dpy, buf, gc, C.rose, x, yy + 40 + drop, fit_px(hold, inner));
+                        drop += 18;
+                    }
+                    yy += drop;
+                } else {
+                draw_ip_btn(dpy, buf, gc, C, gate, de, b->running, ui.hits, ui.sel);
                 if (down) {
                     Rect st{gate.x + gate.w + 8, yy, 64, 22};
                     if (st.x + st.w < right - 8) {
@@ -5795,7 +6090,8 @@ int run_desk(FlaskApi& api) {
                         note_x = st.x + st.w + 8;
                     }
                 }
-                text(dpy, buf, gc, de ? C.rose : (b->running ? C.green : C.muted),
+                }
+                text(dpy, buf, gc, note_c,
                      note_x, gate.y + 15,
                      fit_px(note, std::max(1, right - note_x)));
                 yy += 30;
@@ -6128,14 +6424,105 @@ int run_desk(FlaskApi& api) {
                 yy += 16;
                 } else {
                 text(dpy, buf, gc, C.gold, x, yy, "CONTROLLER  ·  Ableton knobs  ·  chart follows");
+                if (b->id == "hummingbot-uniswap-ladder") {
+                    bool on = b->running || ui.ladder_mark_on();
+                    const char* lab = on ? "STARTED" : "STOPPED";
+                    unsigned long bc = on ? C.green : C.gold;
+                    Rect bar{right - 168, yy - 16, 156, 22};
+                    fill(dpy, buf, gc, bc, bar);
+                    int tw = static_cast<int>(std::strlen(lab)) * CHAR_W;
+                    text(dpy, buf, gc, C.bg, bar.x + std::max(4, (bar.w - tw) / 2), yy, lab);
+                }
                 yy += 16;
                 if (b->id == "hummingbot-uniswap-ladder") {
+                    nlohmann::json j = nlohmann::json::object();
+                    {
+                        std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+                        std::stringstream ss;
+                        ss << in.rdbuf();
+                        try { j = nlohmann::json::parse(ss.str()); }
+                        catch (...) { j = nlohmann::json::object(); }
+                    }
+                    std::string quote = j.value("quote", "MSTR");
+                    std::string symbol = j.value("symbol", "BITCOIN");
+                    auto bal = j.contains("balances") && j["balances"].is_object()
+                        ? j["balances"] : nlohmann::json::object();
+                    auto draw_bal = [&](const std::string& name, double amt, double usd, unsigned long col) {
+                        Rect r{x, yy, std::min(inner, 560), 22};
+                        fill(dpy, buf, gc, C.bg, r);
+                        stroke(dpy, buf, gc, col, r);
+                        char usd_b[32];
+                        snprintf(usd_b, sizeof(usd_b), "$%.2f", usd);
+                        std::string amt_s = fmt_holdings(amt);
+                        text(dpy, buf, gc, col, r.x + 8, r.y + 16, fit_px(name, 80));
+                        text(dpy, buf, gc, C.text, r.x + 96, r.y + 16, fit_px(amt_s, r.w - 180));
+                        int uw = static_cast<int>(strlen(usd_b)) * CHAR_W;
+                        text(dpy, buf, gc, col, r.x + r.w - uw - 8, r.y + 16, usd_b);
+                        yy += 26;
+                    };
+                    draw_bal(quote, bal.value("quote", 0.0), bal.value("quote_usd", 0.0), C.cyan);
+                    draw_bal(symbol, bal.value("token", 0.0), bal.value("token_usd", 0.0), C.gold);
+                    draw_bal("ETH", bal.value("eth", 0.0), bal.value("eth_usd", 0.0), C.green);
+                    {
+                        auto sell_btn = [&](int bx, const char* lab, const char* key) {
+                            Rect st{bx, yy, 176, 22};
+                            if (st.x + st.w > right - 4) return;
+                            stroke(dpy, buf, gc, C.gold, st);
+                            text(dpy, buf, gc, C.gold, st.x + 8, st.y + 16, lab);
+                            ui.hits.push_back({Hit::Restart, ui.sel, st, key});
+                        };
+                        sell_btn(x, "Sell 20% for MSTR", "sell20");
+                        sell_btn(x + 184, "Sell 50% for MSTR", "sell50");
+                        yy += 30;
+                    }
+                    LadderCoverView cov = ladder_cover_view();
+                    if (!cov.line.empty()) {
+                        unsigned long cc = cov.kind == 1 ? C.green : (cov.kind == 3 ? C.rose : C.gold);
+                        yy += 14;
+                        text(dpy, buf, gc, cc, x, yy, fit_px(cov.line, inner));
+                        yy += 18;
+                    }
+                    int rung = 0;
+                    if (j.contains("rung") && j["rung"].is_number()) rung = j["rung"].get<int>();
+                    std::string dir = j.value("direction", "UP");
+                    if (b->controller.contains("direction") && b->controller["direction"].is_string())
+                        dir = b->controller["direction"].get<std::string>();
+                    for (char& c : dir)
+                        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    if (dir != "DOWN") dir = "UP";
+                    std::string next = ladder_next_line(b->controller, rung, dir);
+                    const int way_w = 72;
+                    const int way_gap = 8;
+                    int way_x = right - (way_w * 2 + way_gap);
+                    if (way_x < x + 160) way_x = x + 160;
+                    text(dpy, buf, gc, C.gold, x, yy, fit_px(next, std::max(40, way_x - x - 12)));
+                    const char* ways[] = {"UP", "DOWN"};
+                    for (int wi = 0; wi < 2; ++wi) {
+                        Rect br{way_x + wi * (way_w + way_gap), yy - 16, way_w, 22};
+                        bool on = dir == ways[wi];
+                        unsigned long wc = wi == 0 ? C.green : C.rose;
+                        if (on) fill(dpy, buf, gc, wc, br);
+                        stroke(dpy, buf, gc, wc, br);
+                        int tw = static_cast<int>(std::strlen(ways[wi])) * CHAR_W;
+                        text(dpy, buf, gc, on ? C.bg : wc,
+                             br.x + std::max(4, (br.w - tw) / 2), br.y + 16, ways[wi]);
+                        ui.hits.push_back({Hit::CtrlSel, ui.sel, br,
+                                           std::string("direction:") + ways[wi]});
+                    }
+                    yy += 16;
                     text(dpy, buf, gc, C.ab_muted, x, yy,
                          fit_px("UP buys the next larger clip and keeps the coins. DOWN sells that clip back.", inner));
                     yy += 16;
                     text(dpy, buf, gc, C.ab_muted, x, yy,
-                         fit_px("Interval is the pause between steps. Saving this does not send an order.", inner));
+                         fit_px("START covers MSTR for the buys and the token for the sells, then sends the clip.", inner));
                     yy += 16;
+                    std::string note;
+                    if (j.contains("note") && j["note"].is_string())
+                        note = j["note"].get<std::string>();
+                    if (!note.empty()) {
+                        text(dpy, buf, gc, C.cyan, x, yy, fit_px(note, inner));
+                        yy += 16;
+                    }
                 }
                 text(dpy, buf, gc, C.ab_muted, x, yy,
                      "double-click type  ·  arrows  ·  SAVE per this hunter only  ·  STD = standard");
@@ -6253,7 +6640,7 @@ int run_desk(FlaskApi& api) {
                         char vb[32];
                         if (f.kind == "price_pct" || f.key == "scale_x") snprintf(vb, sizeof(vb), "%.2f", dv);
                         else if (foc || f.kind == "pct_frac") snprintf(vb, sizeof(vb), "%.2f", dv);
-                        else if (f.step < 1) snprintf(vb, sizeof(vb), "%.1f", dv);
+                        else if (f.step < 1) snprintf(vb, sizeof(vb), "%.2f", dv);
                         else snprintf(vb, sizeof(vb), "%.0f", dv);
                         int tw = static_cast<int>(std::strlen(vb)) * CHAR_W;
                         text(dpy, buf, gc, C.green, kcx - tw / 2, kcy + kr + 16, vb);
@@ -6571,6 +6958,9 @@ int run_desk(FlaskApi& api) {
             for (auto& f : fields) {
                 if (f.key == "sendEvery2Win" || f.key == "leverage_tier"
                     || f.key == "token" || f.key == "token_new") continue;
+                // The ladder Direction switch sits on the next-clip row. This
+                // lower copy falls under the trade log and the pane does not scroll.
+                if (b->id == "hummingbot-uniswap-ladder" && f.key == "direction") continue;
                 if (kx + boxw > right) {
                     kx = x;
                     ky += boxh + boxgap;
@@ -6777,29 +7167,51 @@ int run_desk(FlaskApi& api) {
 
             int ux_top = y + 8;
             y += 12;
-            text(dpy, buf, gc, C.muted, x, y, "ethereum mainnet  ·  one wallet  ·  keystore stays in sqlite");
+            text(dpy, buf, gc, C.muted, x, y, "Robinhood Chain 4663  ·  one wallet  ·  keystore stays in sqlite");
             y += 20;
             text(dpy, buf, gc, C.muted, x, y, "name");
             text(dpy, buf, gc, C.muted, x + 160, y, "address");
             text(dpy, buf, gc, C.muted, x + 560, y, "equity");
             text(dpy, buf, gc, C.muted, x + 660, y, "free");
-            text(dpy, buf, gc, C.muted, x + 760, y, "wired");
+            text(dpy, buf, gc, C.muted, x + 760, y, "chain");
             y += 18;
+            nlohmann::json ubook = nlohmann::json::object();
+            {
+                std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+                std::stringstream ss;
+                ss << in.rdbuf();
+                try { ubook = nlohmann::json::parse(ss.str()); }
+                catch (...) { ubook = nlohmann::json::object(); }
+            }
             auto unis = load_uniswap_wallets(ui.seq_db_path());
             if (unis.empty()) {
                 text(dpy, buf, gc, C.muted, x, y, "no uniswap wallet yet");
                 y += 18;
             }
             for (auto& u : unis) {
+                char eqb[32] = "-";
+                char frb[32] = "-";
+                if (ubook.is_object() && ubook.contains("equity_usd"))
+                    snprintf(eqb, sizeof(eqb), "$%.2f", ubook.value("equity_usd", 0.0));
+                if (ubook.is_object() && ubook.contains("free_usd"))
+                    snprintf(frb, sizeof(frb), "$%.2f", ubook.value("free_usd", 0.0));
                 text(dpy, buf, gc, C.cyan, x, y, ascii(u.name.empty() ? "Uniswap" : u.name, 16));
                 text(dpy, buf, gc, C.text, x + 160, y, u.address);
-                text(dpy, buf, gc, C.muted, x + 560, y, "-");
-                text(dpy, buf, gc, C.muted, x + 660, y, "-");
-                text(dpy, buf, gc, C.muted, x + 760, y, "-");
+                text(dpy, buf, gc, C.gold, x + 560, y, eqb);
+                text(dpy, buf, gc, C.cyan, x + 660, y, frb);
+                text(dpy, buf, gc, C.muted, x + 760, y, "robinhood");
                 y += 18;
+                auto bal = ubook.contains("balances") ? ubook["balances"] : nlohmann::json();
+                if (bal.is_object()) {
+                    char line[180];
+                    snprintf(line, sizeof(line), "ETH %.4f   MSTR %.4f   token %.4g",
+                             bal.value("eth", 0.0), bal.value("quote", 0.0), bal.value("token", 0.0));
+                    text(dpy, buf, gc, C.muted, x + 160, y, line);
+                    y += 16;
+                }
             }
             y += 6;
-            text(dpy, buf, gc, C.muted, x, y, "New wallet. No key on this page. No funds moved. Balance waits for the controller.");
+            text(dpy, buf, gc, C.muted, x, y, "Equity is the Robinhood Chain wallet. Free is MSTR. START buys MSTR with ETH if the clip needs it.");
             y += 12;
             close_frame(ux_top, "UNISWAP", C.cyan);
             ui.content_h = y + ui.scroll - body.y + 40;
@@ -8221,7 +8633,9 @@ int run_desk(FlaskApi& api) {
                             dv = ui.knob_live;
                         bool sh = (e.xkey.state & ShiftMask) != 0;
                         double st = 1;
-                        if (f.kind == "price_pct" || f.key == "scale_x") st = sh ? 0.1 : 0.01;
+                        if (f.key == "first_usd" || f.key == "step_usd" || f.key == "top_usd")
+                            st = knob_nudge(f, sh);
+                        else if (f.kind == "price_pct" || f.key == "scale_x") st = sh ? 0.1 : 0.01;
                         else if (f.kind == "pct_frac" && f.maxv <= 1.01) st = sh ? 0.1 : 0.01;
                         else if (f.kind == "pct_frac") st = sh ? 5 : 1;
                         else if (f.step >= 1) st = sh ? 5 : 1;
@@ -8285,8 +8699,7 @@ int run_desk(FlaskApi& api) {
                             auto stored = ui.snap.bots[h.i].controller.contains(f.key)
                                 ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
                             double dv = display_value(f, stored);
-                            double st = f.step > 0 ? f.step : 1;
-                            if (e.xbutton.state & ShiftMask) st *= 0.1;
+                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
                             post_knob(h.i, f, dv + st);
                             kn = true;
                             break;
@@ -8305,8 +8718,7 @@ int run_desk(FlaskApi& api) {
                             auto stored = ui.snap.bots[h.i].controller.contains(f.key)
                                 ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
                             double dv = display_value(f, stored);
-                            double st = f.step > 0 ? f.step : 1;
-                            if (e.xbutton.state & ShiftMask) st *= 0.1;
+                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
                             post_knob(h.i, f, dv + st);
                             kn = true;
                             break;
@@ -8346,8 +8758,7 @@ int run_desk(FlaskApi& api) {
                             auto stored = ui.snap.bots[h.i].controller.contains(f.key)
                                 ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
                             double dv = display_value(f, stored);
-                            double st = f.step > 0 ? f.step : 1;
-                            if (e.xbutton.state & ShiftMask) st *= 0.1;
+                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
                             post_knob(h.i, f, dv - st);
                             kn = true;
                             break;
@@ -8368,8 +8779,7 @@ int run_desk(FlaskApi& api) {
                             auto stored = ui.snap.bots[h.i].controller.contains(f.key)
                                 ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
                             double dv = display_value(f, stored);
-                            double st = f.step > 0 ? f.step : 1;
-                            if (e.xbutton.state & ShiftMask) st *= 0.1;
+                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
                             post_knob(h.i, f, dv - st);
                             kn = true;
                             break;
@@ -8835,7 +9245,44 @@ int run_desk(FlaskApi& api) {
                             if (h.i >= 0 && h.i < (int)ui.snap.bots.size()) {
                                 auto& b = ui.snap.bots[h.i];
                                 if (b.id == "hummingbot-uniswap-ladder") {
-                                    ui.say("Uniswap Ladder stays off. The knobs are saved. No order.");
+                                    if (h.key == "sell20" || h.key == "sell50") {
+                                        ui.say(h.key == "sell50"
+                                            ? "Selling 50% of BITCOIN for MSTR. Rung stays."
+                                            : "Selling 20% of BITCOIN for MSTR. Rung stays.");
+                                        redraw();
+                                        std::string msg = ui.api->post_ladder(b.id, h.key);
+                                        ui.say(msg);
+                                        if (ladder_start_refused(msg))
+                                            ui.toast_until = ui.now() + 14;
+                                        ui.refresh(false);
+                                        redraw();
+                                        break;
+                                    }
+                                    std::string op = "start";
+                                    if (h.key == "stop") op = "stop";
+                                    else if (h.key == "reset") op = "reset";
+                                    if (op == "start") {
+                                        ui.ladder_armed = true;
+                                        ui.ladder_arm_until = ui.now() + 180;
+                                    } else {
+                                        ui.ladder_armed = false;
+                                        ui.ladder_arm_until = 0;
+                                    }
+                                    redraw();
+                                    std::string msg = ui.api->post_ladder(b.id, op);
+                                    ui.say(msg);
+                                    if (op == "start") {
+                                        if (ladder_start_refused(msg)) {
+                                            ui.ladder_armed = false;
+                                            ui.ladder_arm_until = 0;
+                                        } else {
+                                            ui.ladder_armed = true;
+                                            ui.ladder_arm_until = ui.now() + 8;
+                                        }
+                                    }
+                                    if (ladder_start_refused(msg))
+                                        ui.toast_until = ui.now() + 14;
+                                    ui.refresh(false);
                                     redraw();
                                     break;
                                 }
@@ -8971,6 +9418,16 @@ int run_desk(FlaskApi& api) {
                                 b.controller[h.key] = nxt;
                                 ui.say(ui.api->post_ctrl(b.id, h.key, nlohmann::json(nxt)));
                                 ui.api->post_live_knobs(b.id, b.controller);
+                                ui.refresh(false);
+                            }
+                            redraw();
+                        } else if (h.kind == Hit::CtrlSel &&
+                                   (h.key == "direction:UP" || h.key == "direction:DOWN")) {
+                            if (h.i >= 0 && h.i < (int)ui.snap.bots.size()) {
+                                auto& b = ui.snap.bots[h.i];
+                                std::string way = h.key == "direction:DOWN" ? "DOWN" : "UP";
+                                b.controller["direction"] = way;
+                                ui.say(ui.api->post_ctrl(b.id, "direction", nlohmann::json(way)));
                                 ui.refresh(false);
                             }
                             redraw();

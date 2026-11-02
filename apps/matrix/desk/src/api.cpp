@@ -865,6 +865,17 @@ std::string FlaskApi::post_restart(const std::string& id) {
     return str(j, "message", "restarting — positions stay on Hyperliquid");
 }
 
+std::string FlaskApi::post_ladder(const std::string& id, const std::string& op) {
+    if (!can_post()) return writes_off_msg();
+    json body = {{"id", id}, {"op", op}};
+    auto r = http_request(host, port, "POST", "/api/home/ladder", body.dump(), 90000);
+    json j = parse_or(r.body);
+    if (flag(j, "closes")) return "refusing close — positions untouched";
+    if (r.status != 200 || flag(j, "ok") == false)
+        return str(j, "error", str(j, "message", "ladder failed"));
+    return str(j, "message", "ladder finished");
+}
+
 std::string FlaskApi::post_hunter_gate(const std::string& id, bool active) {
     json body = {{"id", id}, {"active", active}};
     auto r = http_request(host, port, "POST", "/api/hunter_gate", body.dump());

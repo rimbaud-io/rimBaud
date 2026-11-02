@@ -416,6 +416,8 @@ public:
     std::string use_cpp();           // Spring — empty on ok, else error
     std::string post_sl(const std::string& id, double pct);
     std::string post_restart(const std::string& id);
+    // Robinhood ladder. start sends the next buy or sell. stop ends the loop.
+    std::string post_ladder(const std::string& id, const std::string& op);
     // active false = docker pause (0 HL IP). active true = docker unpause only.
     // Does not need WRITE MODE. Never closes or starts a stopped hunter.
     std::string post_hunter_gate(const std::string& id, bool active);
