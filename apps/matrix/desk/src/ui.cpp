@@ -6112,19 +6112,51 @@ int run_desk(FlaskApi& api) {
                         ui.hits.push_back({Hit::Restart, ui.sel, rz, "reset"});
                         note_x = rz.x + rz.w + 8;
                     }
+                    std::string dir = "UP";
+                    if (b->controller.contains("direction") && b->controller["direction"].is_string())
+                        dir = b->controller["direction"].get<std::string>();
+                    else {
+                        std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+                        std::stringstream ss;
+                        ss << in.rdbuf();
+                        try {
+                            auto sj = nlohmann::json::parse(ss.str());
+                            if (sj.contains("direction") && sj["direction"].is_string())
+                                dir = sj["direction"].get<std::string>();
+                        } catch (...) {}
+                    }
+                    for (char& c : dir)
+                        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    if (dir != "DOWN") dir = "UP";
+                    const int dir_h = 26;
+                    const char* ways[] = {"UP", "DOWN"};
+                    const int way_w = 72;
+                    const int way_gap = 8;
+                    for (int wi = 0; wi < 2; ++wi) {
+                        Rect br{x + wi * (way_w + way_gap), yy + dir_h, way_w, 22};
+                        bool on = dir == ways[wi];
+                        unsigned long wc = wi == 0 ? C.green : C.rose;
+                        if (on) fill(dpy, buf, gc, wc, br);
+                        stroke(dpy, buf, gc, wc, br);
+                        int tw = static_cast<int>(std::strlen(ways[wi])) * CHAR_W;
+                        text(dpy, buf, gc, on ? C.bg : wc,
+                             br.x + std::max(4, (br.w - tw) / 2), br.y + 16, ways[wi]);
+                        ui.hits.push_back({Hit::CtrlSel, ui.sel, br,
+                                           std::string("direction:") + ways[wi]});
+                    }
                     std::string hold = ladder_hold_line();
                     LadderCoverView cov = ladder_cover_view();
                     int drop = 0;
                     if (!cov.line.empty()) {
                         unsigned long cc = cov.kind == 1 ? C.green : (cov.kind == 3 ? C.rose : C.gold);
-                        text(dpy, buf, gc, cc, x, yy + 40, fit_px(cov.line, inner));
+                        text(dpy, buf, gc, cc, x, yy + 40 + dir_h, fit_px(cov.line, inner));
                         drop += 18;
                     }
                     if (!hold.empty()) {
-                        text(dpy, buf, gc, C.rose, x, yy + 40 + drop, fit_px(hold, inner));
+                        text(dpy, buf, gc, C.rose, x, yy + 40 + dir_h + drop, fit_px(hold, inner));
                         drop += 18;
                     }
-                    yy += drop;
+                    yy += drop + dir_h;
                 } else {
                 draw_ip_btn(dpy, buf, gc, C, gate, de, b->running, ui.hits, ui.sel);
                 if (down) {
@@ -6609,24 +6641,7 @@ int run_desk(FlaskApi& api) {
                         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                     if (dir != "DOWN") dir = "UP";
                     std::string next = ladder_next_line(b->controller, rung, dir);
-                    const int way_w = 72;
-                    const int way_gap = 8;
-                    int way_x = right - (way_w * 2 + way_gap);
-                    if (way_x < x + 160) way_x = x + 160;
-                    text(dpy, buf, gc, C.gold, x, yy, fit_px(next, std::max(40, way_x - x - 12)));
-                    const char* ways[] = {"UP", "DOWN"};
-                    for (int wi = 0; wi < 2; ++wi) {
-                        Rect br{way_x + wi * (way_w + way_gap), yy - 16, way_w, 22};
-                        bool on = dir == ways[wi];
-                        unsigned long wc = wi == 0 ? C.green : C.rose;
-                        if (on) fill(dpy, buf, gc, wc, br);
-                        stroke(dpy, buf, gc, wc, br);
-                        int tw = static_cast<int>(std::strlen(ways[wi])) * CHAR_W;
-                        text(dpy, buf, gc, on ? C.bg : wc,
-                             br.x + std::max(4, (br.w - tw) / 2), br.y + 16, ways[wi]);
-                        ui.hits.push_back({Hit::CtrlSel, ui.sel, br,
-                                           std::string("direction:") + ways[wi]});
-                    }
+                    text(dpy, buf, gc, C.gold, x, yy, fit_px(next, inner));
                     yy += 16;
                     text(dpy, buf, gc, C.ab_muted, x, yy,
                          fit_px("UP buys the next larger clip and keeps the coins. DOWN sells that clip back.", inner));
@@ -7018,8 +7033,8 @@ int run_desk(FlaskApi& api) {
             for (auto& f : fields) {
                 if (f.key == "sendEvery2Win" || f.key == "leverage_tier"
                     || f.key == "token" || f.key == "token_new") continue;
-                // The ladder Direction switch sits on the next-clip row. This
-                // lower copy falls under the trade log and the pane does not scroll.
+                // Direction is the UP/DOWN row under LADDER READY. This box
+                // would sit under the trade log and the pane does not scroll.
                 if (b->id == "hummingbot-uniswap-ladder" && f.key == "direction") continue;
                 if (kx + boxw > right) {
                     kx = x;
