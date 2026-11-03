@@ -3348,7 +3348,7 @@ std::string lev_effect_text(const DeskSnap& snap, const Bot& b, const std::strin
 }
 
 bool shows_lev_row(const std::string& id) {
-    return id != "hummingbot-hl";
+    return id != "hummingbot-hl" && id != "hummingbot-uniswap-ladder";
 }
 
 std::string lev_toast(const std::string& tier, const std::vector<std::string>& coins) {
@@ -3407,6 +3407,10 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
         case Hit::DeskBias:
             return "set desk BIAS " + h.key + " — does not close open clips";
         case Hit::Sl:
+            if (h.i >= 0 && h.i < (int)ui.snap.bots.size()
+                && ui.snap.bots[h.i].id == "hummingbot-uniswap-ladder")
+                return "set stop -" + h.key
+                    + "% of the BITCOIN price. A drop of this size sells all BITCOIN for MSTR. Does not buy back.";
             return "set stop-loss −" + h.key + "% ROE (20 green / 40 orange / 60 red) — does not close now";
         case Hit::Lev: {
             std::string tier = h.key.empty() ? "MAX" : h.key;
@@ -3590,7 +3594,8 @@ void sl_now_label(double sl, char* buf, size_t n) {
 // SL chips: 20 green, 40 orange, 60 red. Live ROE of the open clip sits next to SL.
 int draw_sl_strip(Display* d, Drawable dr, GC gc, const Colors& C,
                   int x, int y, double sl, std::vector<Hit>* hits, int bot_i,
-                  double live_roe, bool has_roe, const Rect* hover) {
+                  double live_roe, bool has_roe, const Rect* hover,
+                  const char* flat = "ROE flat") {
     unsigned long nowc = sl_level_col(C, sl);
     text(d, dr, gc, nowc, x, y + 14, "SL");
     char now[24];
@@ -3603,7 +3608,7 @@ int draw_sl_strip(Display* d, Drawable dr, GC gc, const Colors& C,
         if (sl > 0 && live_roe <= -sl + 5.0) rc = C.amber;
         text(d, dr, gc, rc, x + 78, y + 14, rs);
     } else {
-        text(d, dr, gc, C.muted, x + 78, y + 14, "ROE flat");
+        text(d, dr, gc, C.muted, x + 78, y + 14, (flat && flat[0]) ? flat : "ROE flat");
     }
     const int presets[] = {20, 40, 60};
     bool matched = false;
@@ -6139,10 +6144,17 @@ int run_desk(FlaskApi& api) {
             double live_roe = 0;
             std::string live_coin;
             bool has_roe = bot_live_roe(*b, ui.snap, live_roe, live_coin);
+            const char* sl_flat = "ROE flat";
+            if (b->id == "hummingbot-uniswap-ladder") sl_flat = "BITCOIN";
             draw_sl_strip(dpy, buf, gc, C, slband.x + 8, slband.y + 4, b->sl_roe, &ui.hits, ui.sel,
-                          live_roe, has_roe, &ui.hover_r);
+                          live_roe, has_roe, &ui.hover_r, sl_flat);
             set_clip(dpy, gc, main);
             yy += slband.h + 12;
+            if (b->id == "hummingbot-uniswap-ladder") {
+                text(dpy, buf, gc, C.muted, x, yy,
+                     fit_px("BITCOIN down this percent sells all of it for MSTR.", inner));
+                yy += 16;
+            }
 
             if (b->id == "hummingbot-v2-dman-v3") {
                 std::string pair = "LTC-USD";

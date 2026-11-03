@@ -32,6 +32,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <fstream>
 #include <map>
 #include <string>
 #include <sys/file.h>
@@ -67,6 +68,9 @@ struct Overlay {
     int lev = 1;
     bool ghost = false;       // projected clip from knobs (no live size)
     bool official_dman = false;
+    bool ladder = false;      // Uniswap ladder: dollar clips drawn around the anchor
+    std::string ladder_dir = "UP";
+    std::vector<double> rung_usd;
     std::string bias;          // LONG, SHORT, or FLAT from the desk
     std::string pair;          // sleeper trading pair, when Spring publishes it
     std::string entry_iv;
@@ -166,6 +170,15 @@ struct Overlay {
             return computed;
         if (rebuy_px > 0) return rebuy_px;
         return computed;
+    }
+    // Clip i=0 is the next trade. Later clips fade toward the far end.
+    double ladder_px(int i) const {
+        int n = static_cast<int>(rung_usd.size());
+        if (!ladder || entry <= 0 || n <= 0 || i < 0 || i >= n) return 0;
+        double gap = 0.06 / static_cast<double>(n);
+        double step = (i + 1) * gap;
+        if (ladder_dir == "DOWN") return entry * (1.0 - step);
+        return entry * (1.0 + step);
     }
 };
 
@@ -602,6 +615,24 @@ static bool apply_pmm_live(std::vector<Overlay>& ov, const std::string& bot_id) 
     };
     for (auto& o : ov) {
         if (o.bot_id != bot_id && o.bot != bot_id) continue;
+        if (o.bot_id == "hummingbot-uniswap-ladder" || o.ladder) {
+            double nsl = jn(j, "sl_roe_pct", 0);
+            if (nsl > 0) setd(o.sl_roe, nsl);
+            o.lev = 1;
+            o.ladder = true;
+            o.take_profit = 0;
+            o.trail_act = 0;
+            o.trail_delta = 0;
+            o.rebuy_pct = 0;
+            o.rebuy_px = 0;
+            o.tp_roe = 0;
+            o.close_px = 0;
+            o.stop_frac = 0;
+            o.sell_px = 0;
+            o.entry_kind = 0;
+            o.official_dman = false;
+            continue;
+        }
         setd(o.take_profit, jn(j, "take_profit", o.take_profit));
         setd(o.trail_act, jn(j, "trail_activation", o.trail_act));
         setd(o.trail_delta, jn(j, "trail_delta", o.trail_delta));
@@ -750,7 +781,7 @@ static void read_entry_knobs(Overlay& o, const json& ctrl) {
 // Class defaults of the running script. A published knob wins when it is set.
 static void apply_entry_defaults(Overlay& o) {
     const std::string& id = o.bot_id;
-    if (id == "hummingbot-hl") { o.entry_kind = 0; return; }
+    if (id == "hummingbot-hl" || id == "hummingbot-uniswap-ladder") { o.entry_kind = 0; return; }
     if (id == "hummingbot-dman-maker" || id == "hummingbot-dman-maker-bch") { o.entry_kind = 6; return; }
     if (id == "hummingbot-helliot") {
         o.entry_kind = 5;
@@ -1222,6 +1253,89 @@ static void fill_ctrl(Overlay& o, const json& b) {
     o.bias = bias_of(b, o.coin);
 }
 
+static std::string chart_repo() {
+    char exe[4096];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    std::string fallback = ".";
+    if (n <= 0) return fallback;
+    exe[n] = 0;
+    std::string p(exe);
+    auto s1 = p.rfind('/');
+    if (s1 == std::string::npos || s1 == 0) return fallback;
+    auto s2 = p.rfind('/', s1 - 1);
+    if (s2 == std::string::npos) return fallback;
+    return p.substr(0, s2);
+}
+
+static int ladder_rung_file() {
+    std::ifstream in(chart_repo() + "/conf/uniswap_ladder_status.json");
+    if (!in) return 0;
+    std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    json st = parse_obj(body);
+    int rung = static_cast<int>(std::lround(jn(st, "rung", 0)));
+    if (rung < 0) return 0;
+    if (rung > 400) return 400;
+    return rung;
+}
+
+// Dollar clips sit on the candle scale. The token price itself is off this axis.
+static void apply_ladder(Overlay& o, const json& b) {
+    if (o.bot_id != "hummingbot-uniswap-ladder") return;
+    o.ladder = true;
+    o.lev = 1;
+    o.side = "LONG";
+    o.take_profit = 0;
+    o.trail_act = 0;
+    o.trail_delta = 0;
+    o.rebuy_pct = 0;
+    o.rebuy_px = 0;
+    o.tp_roe = 0;
+    o.sell_px = 0;
+    o.close_px = 0;
+    o.stop_frac = 0;
+    o.entry_kind = 0;
+    o.official_dman = false;
+    for (int i = 0; i < 4; ++i) o.dca[i] = 0;
+    json ctrl = json::object();
+    if (b.contains("controller") && b["controller"].is_object()) ctrl = b["controller"];
+    std::string dir = "UP";
+    if (ctrl.contains("direction") && ctrl["direction"].is_string())
+        dir = ctrl["direction"].get<std::string>();
+    for (char& ch : dir)
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
+    o.ladder_dir = (dir == "DOWN") ? "DOWN" : "UP";
+    double first = jn(ctrl, "first_usd", 0);
+    double step = jn(ctrl, "step_usd", 0);
+    double top = jn(ctrl, "top_usd", 0);
+    if (first < 0.01 || first > 5) first = 0.05;
+    if (step < 0.01 || step > 5) step = 0.05;
+    if (top < 0.05 || top > 25) top = 1.0;
+    if (top < first) top = first;
+    auto money = [](double v) { return std::round(v * 100.0) / 100.0; };
+    first = money(first);
+    step = money(step);
+    top = money(top);
+    std::vector<double> clips;
+    double x = first;
+    int guard = 0;
+    while (x <= top + 1e-9 && guard < 400) {
+        clips.push_back(x);
+        double nxt = money(x + step);
+        if (nxt <= x) break;
+        x = nxt;
+        guard++;
+    }
+    int rung = ladder_rung_file();
+    if (rung > static_cast<int>(clips.size())) rung = static_cast<int>(clips.size());
+    o.rung_usd.clear();
+    if (o.ladder_dir == "DOWN") {
+        for (int i = rung - 1; i >= 0; --i) o.rung_usd.push_back(clips[static_cast<size_t>(i)]);
+    } else {
+        for (int i = rung; i < static_cast<int>(clips.size()); ++i)
+            o.rung_usd.push_back(clips[static_cast<size_t>(i)]);
+    }
+}
+
 static std::vector<Overlay> overlays_for(const json& home, const std::string& coin,
                                         const std::string& bot_id = {}, double last_px = 0) {
     std::vector<Overlay> out;
@@ -1246,6 +1360,7 @@ static std::vector<Overlay> overlays_for(const json& home, const std::string& co
                     if (!b.is_object()) continue;
                     if (b.value("id", "") != o.bot_id && b.value("name", "") != o.bot) continue;
                     fill_ctrl(o, b);
+                    apply_ladder(o, b);
                     break;
                 }
             }
@@ -1281,6 +1396,7 @@ static std::vector<Overlay> overlays_for(const json& home, const std::string& co
                 o.entry = last_px;
                 o.mark = last_px;
                 if (o.sl_roe <= 0) o.sl_roe = 20;
+                apply_ladder(o, b);
                 out.push_back(o);
                 break;
             }
@@ -1370,11 +1486,18 @@ int main(int argc, char** argv) {
         for (auto& x : coin_list(home, bot_id)) printf(" %s", x.c_str());
         printf("\nopen-on %s  bot=%s  overlays %zu  binance n=%zu  err=%s\n",
                c.c_str(), bot_id.empty() ? "ALL" : bot_id.c_str(), ovd.size(), k.size(), err.c_str());
-        for (auto& o : ovd)
+        for (auto& o : ovd) {
             printf("  IN %s %s %.4g  WIN %.4g  SL %.4g  STOP %.4g  ARM %.4g  TRAIL %.4g  DCA %.4g %.4g %.4g %.4g  rebuy %.4g  moon %.4g%s\n",
                    o.bot.c_str(), o.side.c_str(), o.entry, o.win_px(), o.sl_px(), o.stop_price(),
                    o.arm_px(), o.trail_now_px(), o.dca_px(0), o.dca_px(1), o.dca_px(2), o.dca_px(3),
                    o.next_in_px(), o.close_px, o.ghost ? " ghost" : "");
+            if (o.ladder) {
+                double near = o.rung_usd.empty() ? 0 : o.ladder_px(0);
+                double far = o.rung_usd.empty() ? 0 : o.ladder_px(static_cast<int>(o.rung_usd.size()) - 1);
+                printf("  ladder %s clips %zu  near %.4g  far %.4g  sl %.4g lev %d\n",
+                       o.ladder_dir.c_str(), o.rung_usd.size(), near, far, o.sl_px(), o.lev);
+            }
+        }
         std::vector<BarSet> sets;
         refresh_entry_sets(sets, ovd, c, bot_id);
         double last_px = k.empty() ? 0 : k.back().c;
@@ -1529,6 +1652,20 @@ int main(int argc, char** argv) {
                         o.rebuy_px = 0;
                     o.tp_roe = k.tp_roe;
                 }
+                if (o.ladder) {
+                    o.lev = 1;
+                    o.take_profit = 0;
+                    o.trail_act = 0;
+                    o.trail_delta = 0;
+                    o.rebuy_pct = 0;
+                    o.rebuy_px = 0;
+                    o.tp_roe = 0;
+                    o.close_px = 0;
+                    o.stop_frac = 0;
+                    o.sell_px = 0;
+                    o.entry_kind = 0;
+                    o.official_dman = false;
+                }
             }
             apply_pmm_live(ov, bot_id);
         }
@@ -1632,6 +1769,10 @@ int main(int argc, char** argv) {
             };
             bump(o.entry); bump(o.win_px()); bump(o.sl_px());
             bump(o.arm_px()); bump(o.trail_now_px()); bump(o.next_in_px());
+            if (o.ladder) {
+                int n = static_cast<int>(o.rung_usd.size());
+                for (int i = 0; i < n; ++i) bump(o.ladder_px(i));
+            }
             auto near = [&](double p) {
                 if (p <= 0 || o.entry <= 0) return;
                 if (std::fabs(p - o.entry) / o.entry > 0.08) return;
@@ -1763,6 +1904,32 @@ int main(int argc, char** argv) {
                 add_mk(plot.x + plot.w - 12, o.sl_px(), col_sl, tag);
             }
             add_line_hit(oi, 0, o.sl_px());
+            if (o.ladder) {
+                int n = static_cast<int>(o.rung_usd.size());
+                for (int i = 0; i < n; ++i) {
+                    double px = o.ladder_px(i);
+                    if (px <= 0) continue;
+                    double t = n <= 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(n - 1);
+                    int rr = static_cast<int>(30 + t * 200);
+                    int gg = static_cast<int>(110 + t * 130);
+                    unsigned long col = rgb(dpy, cm, rr, gg, 255);
+                    int y = y_for(px);
+                    XSetForeground(dpy, gc, col);
+                    XSetLineAttributes(dpy, gc, 1, LineSolid, CapButt, JoinMiter);
+                    XDrawLine(dpy, buf, gc, plot.x + 2, y, plot.x + plot.w - 2, y);
+                    if (i == 0 || (n > 1 && i == n - 1)) {
+                        char tag[48];
+                        if (i == 0)
+                            snprintf(tag, sizeof(tag), "%s $%.2f",
+                                     o.ladder_dir == "DOWN" ? "sell" : "buy", o.rung_usd[static_cast<size_t>(i)]);
+                        else
+                            snprintf(tag, sizeof(tag), "$%.2f", o.rung_usd[static_cast<size_t>(i)]);
+                        add_mk(plot.x + 10, px, col, tag);
+                    }
+                }
+                XSetLineAttributes(dpy, gc, 1, LineSolid, CapButt, JoinMiter);
+            }
+            if (!o.ladder) {
             hline(o.win_px(), col_tp, hot && (hover_line == 1 || drag_line == 1));
             {
                 char tag[40];
@@ -1837,6 +2004,7 @@ int main(int argc, char** argv) {
                 snprintf(tagb, sizeof(tagb), "%s %s", nexts[oi].now ? "NOW" : "NEXT",
                          nexts[oi].what.c_str());
                 add_mk(plot.x + plot.w - 12, nexts[oi].px, white, tagb);
+            }
             }
             (void)rcol;
         }
@@ -1938,8 +2106,8 @@ int main(int argc, char** argv) {
 
     note = "loading...";
     paint();
-    load_meta();
     load_candles();
+    load_meta();
     last = nowm();
     paint();
     bool run = true;
@@ -1965,7 +2133,7 @@ int main(int argc, char** argv) {
                 else if (ks == XK_1) { iv = "5m"; paint(); load_candles(); paint(); }
                 else if (ks == XK_2) { iv = "15m"; paint(); load_candles(); paint(); }
                 else if (ks == XK_3) { iv = "1h"; paint(); load_candles(); paint(); }
-                else if (ks == XK_r) { load_meta(); load_candles(); paint(); }
+                else if (ks == XK_r) { load_candles(); load_meta(); paint(); }
             } else if (e.type == ButtonPress && e.xbutton.button == 1) {
                 int mx = e.xbutton.x, my = e.xbutton.y;
                 bool hit = false;
@@ -2004,11 +2172,11 @@ int main(int argc, char** argv) {
                 }
                 if (hk != 6) hunter_menu = false;
                 if (hit && run && drag_line < 0) {
+                    paint();
+                    load_candles();
                     double last_px = candles.empty() ? 0 : candles.back().c;
                     ov = overlays_for(home, coin, bot_id, last_px);
                     if (!bot_id.empty()) apply_pmm_live(ov, bot_id);
-                    paint();
-                    load_candles();
                     paint();
                 } else if (hit) paint();
             } else if (e.type == MotionNotify) {
