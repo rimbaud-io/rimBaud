@@ -16,19 +16,24 @@
 """Uniswap ladder on Robinhood Chain.
 
 No arguments rewrites the status file with the live wallet and the next clip.
-It does not send. --book does the same read. --step sends the next buy or
-sell. On an UP buy, if MSTR does not cover the remaining clips, --step first
-swaps Robinhood ETH into as much of that MSTR as the wallet can pay, then
-sends the clip. On a DOWN sell, a rung of 0 still sells when the wallet holds
-the token: the clips that fit in that balance are the ones that sell. If the
-token does not cover the clips already bought, --step first swaps MSTR into
-that token. A quote that comes back a bit short is raised until its minimum
-covers the clip, or the gas reserve stops it. --continue waits one interval,
-then keeps sending until the ladder finishes or the pid file is removed.
+It does not send a ladder clip. --book does the same read. If the token price
+has fallen by the armed stop from its high, that read sells the whole token
+balance for MSTR. The first valid price only arms the high and does not sell.
+--step sends the next buy or sell. On an UP buy, if MSTR does not cover the
+remaining clips, --step first swaps Robinhood ETH into as much of that MSTR
+as the wallet can pay, then sends the clip. On a DOWN sell, a rung of 0 still
+sells when the wallet holds the token: the clips that fit in that balance are
+the ones that sell. If the token does not cover the clips already bought,
+--step first swaps MSTR into that token. A quote that comes back a bit short
+is raised until its minimum covers the clip, or the gas reserve stops it.
+--continue waits one interval, then keeps sending until the ladder finishes
+or the pid file is removed.
 
 The key stays in SQLite. A swap is signed inside the Hummingbot image and
 only the transaction hash comes back. --sell-token 20 or 50 sells that
 share of the BITCOIN token for MSTR and leaves the rung where it is.
+The stop percent is a drop in the token price. It sells the whole balance
+for MSTR once and does not buy the token back.
 """
 from __future__ import annotations
 
@@ -139,6 +144,35 @@ def read_rung_state(path: Path) -> tuple[int, bool]:
 def read_rung(path: Path) -> int:
     rung, _locked = read_rung_state(path)
     return rung
+
+
+def sl_pct_of(row: dict) -> float:
+    return clamp(row.get("sl_roe_pct"), 1, 90, 20)
+
+
+def read_sl_mark(path: Path) -> float:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return 0.0
+    if not isinstance(data, dict):
+        return 0.0
+    try:
+        mark = float(data.get("sl_mark") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if mark <= 0 or mark > 1:
+        return 0.0
+    return mark
+
+
+def token_price_ok(book: dict) -> bool:
+    try:
+        token_px = float(book.get("token_px") or 0)
+        mstr_px = float(book.get("mstr_px") or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 < token_px <= 1 and 20 <= mstr_px <= 5000
 
 
 def clips_covered(first: float, step: float, top: float, usd: float) -> int:
@@ -493,6 +527,17 @@ def write_status(plan: dict, address: str, book: dict | None, extra: str = "") -
     }
     if plan.get("rung_lock"):
         status["rung_lock"] = True
+    try:
+        mark = float(plan.get("sl_mark") or 0)
+    except (TypeError, ValueError):
+        mark = 0.0
+    if 0 < mark <= 1:
+        slp = clamp(plan.get("sl_pct"), 1, 90, 20)
+        status["sl_mark"] = mark
+        status["sl_pct"] = slp
+        if "Sold all" not in note:
+            note = note + f" Stop {slp:.0f}% under the high."
+            status["note"] = note
     if book:
         status["cover"] = cover_state(plan, book)
     tmp = path.with_suffix(".json.tmp")
@@ -543,6 +588,8 @@ def load_plan(count_holding: bool = False, honor_lock: bool = True) -> tuple[dic
         plan["rung_lock"] = True
     if count_holding and book and not err:
         plan = down_from_holding(row, plan, book, bool(plan.get("rung_lock")) and honor_lock)
+    plan["sl_pct"] = sl_pct_of(row)
+    plan["sl_mark"] = read_sl_mark(path)
     return plan, address, book, err
 
 
@@ -562,6 +609,93 @@ def with_lock(wait: bool):
     return fh
 
 
+def consider_stop(plan: dict, book: dict | None) -> str:
+    """Arm the high token price. Sell only after a later drop of the stop percent."""
+    if not book or not token_price_ok(book):
+        return ""
+    try:
+        token_usd = float(book.get("token_usd") or 0)
+        px = float(book.get("token_px") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if token_usd < 1 or px <= 0:
+        return ""
+    try:
+        mark = float(plan.get("sl_mark") or 0)
+    except (TypeError, ValueError):
+        mark = 0.0
+    sl = clamp(plan.get("sl_pct"), 1, 90, 20)
+    plan["sl_pct"] = sl
+    if mark <= 0 or mark > 1:
+        plan["sl_mark"] = px
+        return ""
+    if px > mark:
+        plan["sl_mark"] = px
+        return ""
+    if px <= mark * (1.0 - sl / 100.0):
+        return "sell"
+    return ""
+
+
+def liquidate_token(address: str, plan: dict, book: dict) -> dict:
+    """Sell the whole token balance for MSTR. Caller holds the lock. Does not buy back."""
+    quote_name = str(plan.get("quote") or "")
+    quote_addr = QUOTES.get(quote_name.upper(), "")
+    symbol = str(plan.get("symbol") or "token")
+    sl = clamp(plan.get("sl_pct"), 1, 90, 20)
+    stopped = {"ok": False, "sent": False, "note": ""}
+    if quote_name.upper() != "MSTR" or not quote_addr:
+        stopped["note"] = "quote is not MSTR. No swap."
+        return stopped
+    if not plan.get("have_token"):
+        stopped["note"] = "No token saved. No swap."
+        return stopped
+    if not token_price_ok(book):
+        stopped["note"] = "token price looks wrong. No swap."
+        return stopped
+    if float(book.get("eth") or 0) + 1e-12 < GAS_TX_ETH:
+        stopped["note"] = "too little ETH for gas. No swap."
+        return stopped
+    token = plan["token"]
+    token_px = float(book.get("token_px") or 0)
+    mstr_px = float(book.get("mstr_px") or 0)
+    try:
+        balance = erc20_balance(token, address)
+    except Exception:
+        stopped["note"] = "balance read failed. No swap."
+        return stopped
+    amount = balance
+    if amount < 10**14:
+        stopped["note"] = "token amount is too small. No swap."
+        return stopped
+    try:
+        quoted = quote_swap(address, token, quote_addr, amount)
+    except SystemExit:
+        raise
+    except Exception:
+        stopped["note"] = "token to MSTR was not quoted. No swap."
+        return stopped
+    if quoted.get("native") or parse_int((quoted.get("tx") or {}).get("value")) != 0:
+        stopped["note"] = "quote tried to spend ETH. No swap."
+        return stopped
+    min_out = int(quoted.get("to_amount_min") or 0)
+    spent_usd = (amount / 1e18) * token_px
+    got_usd = (min_out / 1e18) * mstr_px
+    if min_out <= 0 or got_usd + 0.01 < spent_usd * 0.5:
+        stopped["note"] = f"No swap: {symbol} to MSTR quote returned less than half."
+        return stopped
+    txs, why = prepare_swap(address, token, quoted, amount)
+    if not txs:
+        stopped["note"] = why or "No swap."
+        return stopped
+    hashes = sign_and_send(txs)
+    stopped["ok"] = True
+    stopped["sent"] = True
+    stopped["tx"] = hashes[-1]
+    stopped["note"] = f"{symbol} price fell {sl:.0f}%. Sold all {symbol} for MSTR. {hashes[-1]}"
+    return stopped
+
+
 def refresh(wait_lock: bool) -> dict:
     fh = with_lock(wait_lock)
     if fh is None:
@@ -578,10 +712,23 @@ def refresh(wait_lock: bool) -> dict:
             # This read worked. A stale "balance read failed" sentence is no longer true.
             if "balance read failed" in held:
                 held = ""
-        status = write_status(plan, address, book, err or held)
+        sent_stop = False
+        stop_note = ""
+        if book and not err and consider_stop(plan, book) == "sell":
+            sold = liquidate_token(address, plan, book)
+            stop_note = str(sold.get("note") or "")
+            sent_stop = bool(sold.get("sent"))
+            if sent_stop:
+                plan["sl_mark"] = 0.0
+                quote_addr = QUOTES.get(str(plan.get("quote") or "").upper(), "")
+                try:
+                    book = read_book(address, plan["token"], quote_addr)
+                except Exception:
+                    pass
+        status = write_status(plan, address, book, err or stop_note or held)
         return {
             "ok": bool(book),
-            "sent": False,
+            "sent": sent_stop,
             "continue": False,
             "note": status["note"],
             "equity_usd": status["equity_usd"],
@@ -1055,6 +1202,25 @@ def one_step() -> dict:
         if err or not book:
             status = write_status(plan, address, book, err or "no balance")
             return {"ok": False, "sent": False, "continue": False, "note": status["note"]}
+        if consider_stop(plan, book) == "sell":
+            sold = liquidate_token(address, plan, book)
+            note = str(sold.get("note") or "stop did not sell")
+            if sold.get("sent"):
+                plan["sl_mark"] = 0.0
+                quote_addr = QUOTES.get(str(plan.get("quote") or "").upper(), "")
+                try:
+                    book = read_book(address, plan["token"], quote_addr)
+                except Exception:
+                    pass
+            status = write_status(plan, address, book, note)
+            return {
+                "ok": bool(sold.get("sent")),
+                "sent": bool(sold.get("sent")),
+                "continue": False,
+                "note": status["note"],
+                "equity_usd": status["equity_usd"],
+                "free_usd": status["free_usd"],
+            }
         action = plan["next_action"]
         if action not in ("buy", "sell"):
             status = write_status(plan, address, book)
@@ -1196,6 +1362,8 @@ def one_step() -> dict:
             },
             plan["rung"],
         )
+        fresh["sl_pct"] = plan.get("sl_pct", 20)
+        fresh["sl_mark"] = plan.get("sl_mark", 0)
         try:
             book = read_book(address, plan["token"], quote_addr)
         except Exception:
@@ -1244,6 +1412,8 @@ def reset_rung() -> dict:
             0,
         )
         fresh["rung_lock"] = True
+        fresh["sl_pct"] = plan.get("sl_pct", 20)
+        fresh["sl_mark"] = plan.get("sl_mark", 0)
         status = write_status(fresh, address, book, "rung reset to 0. Coins stay.")
         return {
             "ok": True,
