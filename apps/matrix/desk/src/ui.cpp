@@ -3612,9 +3612,76 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
     }
 }
 
+// Compact click targets. Cards, knobs, lanes, and text fields stay as they are.
+bool button_outline(const Hit& h) {
+    if (h.r.w < 12 || h.r.h < 12 || h.r.w > 560 || h.r.h > 56) return false;
+    switch (h.kind) {
+        case Hit::Nav:
+        case Hit::Quit:
+        case Hit::Chart:
+        case Hit::DeskBias:
+        case Hit::NotWired:
+        case Hit::WireBoard:
+        case Hit::WireSnap:
+        case Hit::WireAct:
+        case Hit::InspectBack:
+        case Hit::AnnotColor:
+        case Hit::Backend:
+        case Hit::Ctx:
+        case Hit::Sl:
+        case Hit::Lev:
+        case Hit::Restart:
+        case Hit::HunterGate:
+        case Hit::CoinBias:
+        case Hit::CoinClose:
+        case Hit::CoinOpen100:
+        case Hit::DmanCoin:
+        case Hit::DmanSize:
+        case Hit::DmanMode:
+        case Hit::DmanEnter:
+        case Hit::CtrlSel:
+        case Hit::CtrlStd:
+        case Hit::CtrlBool:
+        case Hit::CopyMute:
+        case Hit::CopySlots:
+        case Hit::CopyAudit:
+        case Hit::AuditClose:
+        case Hit::AuditRun:
+        case Hit::PackSave:
+        case Hit::PackRestore:
+        case Hit::CompileClose:
+        case Hit::CompileWork:
+        case Hit::CompileGo:
+        case Hit::PresetDrop:
+        case Hit::PresetPick:
+        case Hit::PresetSave:
+        case Hit::ReplYes:
+        case Hit::ReplNo:
+        case Hit::FundsAdd:
+        case Hit::FundsDel:
+        case Hit::TokenPick:
+            return true;
+        case Hit::FundsRename:
+            return h.r.w <= 64;
+        case Hit::ApiKey:
+            return h.i != 3;
+        case Hit::CtrlKnob:
+            return h.r.w <= 90;
+        case Hit::Seq:
+            return h.key == "1h" || h.key == "24h" || h.key == "3d" || h.key == "7d"
+                || h.key == "test" || h.key == "arm"
+                || h.key == "long" || h.key == "flat" || h.key == "short"
+                || h.key == "LONG" || h.key == "FLAT" || h.key == "SHORT"
+                || h.key == "riskclose";
+        default:
+            return false;
+    }
+}
+
 void draw_hover(Display* d, Drawable dr, GC gc, const Colors& C, const Rect& hover) {
-    if (hover.w > 0 && hover.h > 0 && hover.w < 420 && hover.h < 90)
-        stroke(d, dr, gc, C.gold, hover);
+    if (hover.w <= 0 || hover.h <= 0) return;
+    stroke(d, dr, gc, C.white, hover);
+    stroke(d, dr, gc, C.white, {hover.x - 1, hover.y - 1, hover.w + 2, hover.h + 2});
 }
 
 void sl_now_label(double sl, char* buf, size_t n) {
@@ -10011,10 +10078,8 @@ int run_desk(FlaskApi& api) {
                              h.kind == Hit::Lev ||
                              (h.kind == Hit::Chart && h.i >= 0)))
                             hb = h.i;
-                        if (tip.empty()) {
-                            tip = action_tip(ui, h);
-                            if (!tip.empty()) hr = h.r;
-                        }
+                        if (hr.w == 0 && button_outline(h)) hr = h.r;
+                        if (tip.empty()) tip = action_tip(ui, h);
                     }
                     bool changed = tip != ui.hover_tip || hb != ui.hover_bot
                         || hr.x != ui.hover_r.x || hr.y != ui.hover_r.y
@@ -10023,7 +10088,7 @@ int run_desk(FlaskApi& api) {
                         ui.hover_tip = tip;
                         ui.hover_r = hr;
                         ui.hover_bot = hb;
-                        XDefineCursor(dpy, win, tip.empty() ? cur_arrow : cur_hand);
+                        XDefineCursor(dpy, win, (tip.empty() && hr.w == 0) ? cur_arrow : cur_hand);
                         redraw();
                     }
                 }
