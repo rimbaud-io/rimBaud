@@ -6200,9 +6200,66 @@ int run_desk(FlaskApi& api) {
             set_clip(dpy, gc, main);
             yy += slband.h + 12;
             if (b->id == "hummingbot-uniswap-ladder") {
-                text(dpy, buf, gc, C.muted, x, yy,
-                     fit_px("BITCOIN down this percent sells all of it for MSTR.", inner));
-                yy += 16;
+                auto tfields = ui.fields_for(*b);
+                std::string cur;
+                std::vector<std::string> opts;
+                for (auto& f : tfields) {
+                    if (f.key != "token") continue;
+                    opts = f.options;
+                }
+                if (b->controller.contains("token") && b->controller["token"].is_string())
+                    cur = b->controller["token"].get<std::string>();
+                if (cur.empty() && !opts.empty()) cur = opts.front();
+                std::string coin = ladder_coin_name(*b);
+                int bw = std::min(420, std::max(180, inner / 2));
+                if (bw > inner) bw = inner;
+                int bx = x + inner - bw;
+                int note_w = std::max(40, bx - x - 12);
+                text(dpy, buf, gc, C.muted, x, yy + 15,
+                     fit_px("BITCOIN down this percent sells all of it for MSTR.", note_w));
+                std::string shown = !coin.empty() ? coin : (cur.empty() ? std::string("no token") : cur);
+                Rect md{bx, yy, bw, 22};
+                fill(dpy, buf, gc, ui.token_menu_open ? C.gold : C.bg, md);
+                stroke(dpy, buf, gc, C.gold, md);
+                text(dpy, buf, gc, ui.token_menu_open ? C.bg : C.gold, md.x + 8, md.y + 15,
+                     fit_px(shown + "  v", bw - 16));
+                ui.hits.push_back({Hit::TokenPick, ui.sel, md, "open"});
+                yy += 26;
+                if (ui.token_menu_open) {
+                    if (opts.empty()) {
+                        text(dpy, buf, gc, C.muted, bx, yy, "no token saved");
+                        yy += 18;
+                    }
+                    for (auto& opt : opts) {
+                        Rect row{bx, yy, bw, 20};
+                        bool on = same_addr(opt, cur);
+                        fill(dpy, buf, gc, on ? C.gold : C.bg, row);
+                        stroke(dpy, buf, gc, C.gold, row);
+                        text(dpy, buf, gc, on ? C.bg : C.gold, row.x + 8, row.y + 14,
+                             fit_px(opt, bw - 16));
+                        ui.hits.push_back({Hit::TokenPick, ui.sel, row, opt});
+                        yy += 22;
+                    }
+                    text(dpy, buf, gc, C.gold, bx, yy, "New");
+                    yy += 16;
+                    Rect nb{bx, yy, bw, 22};
+                    bool editing = ui.knob_edit && ui.knob_edit_bot == ui.sel
+                        && ui.knob_edit_key == "token_new";
+                    fill(dpy, buf, gc, C.bg, nb);
+                    stroke(dpy, buf, gc, C.gold, nb);
+                    if (editing) {
+                        std::string show = ui.knob_edit_buf;
+                        if (!ui.knob_edit_sel) show += "|";
+                        if (ui.knob_edit_sel)
+                            fill(dpy, buf, gc, C.gold, {nb.x + 4, nb.y + 3, nb.w - 8, nb.h - 6});
+                        text(dpy, buf, gc, ui.knob_edit_sel ? C.bg : C.green, nb.x + 8, nb.y + 15,
+                             fit_px(show.empty() ? std::string("|") : show, bw - 16));
+                    } else {
+                        text(dpy, buf, gc, C.muted, nb.x + 8, nb.y + 15, "type or paste another token");
+                    }
+                    ui.hits.push_back({Hit::TokenPick, ui.sel, nb, "new"});
+                    yy += 28;
+                }
             }
 
             if (b->id == "hummingbot-v2-dman-v3") {
@@ -6954,69 +7011,6 @@ int run_desk(FlaskApi& api) {
             int knob_bottom = main.y + main.h - 8 - log_block;
             int kx = x;
             ky = yy;
-            if (b->id == "hummingbot-uniswap-ladder") {
-                std::string cur;
-                std::vector<std::string> opts;
-                for (auto& f : fields) {
-                    if (f.key != "token") continue;
-                    opts = f.options;
-                }
-                if (b->controller.contains("token") && b->controller["token"].is_string())
-                    cur = b->controller["token"].get<std::string>();
-                if (cur.empty() && !opts.empty()) cur = opts.front();
-                int bw = std::min(inner, 460);
-                text(dpy, buf, gc, C.gold, x, yy, "Token");
-                {
-                    std::string coin = ladder_coin_name(*b);
-                    if (!coin.empty())
-                        text(dpy, buf, gc, C.gold, x + 54, yy, coin);
-                }
-                yy += 16;
-                Rect md{x, yy, bw, 22};
-                fill(dpy, buf, gc, ui.token_menu_open ? C.gold : C.bg, md);
-                stroke(dpy, buf, gc, C.gold, md);
-                std::string shown = cur.empty() ? std::string("no token") : cur;
-                text(dpy, buf, gc, ui.token_menu_open ? C.bg : C.gold, md.x + 8, md.y + 15,
-                     fit_px(shown + "  v", bw - 16));
-                ui.hits.push_back({Hit::TokenPick, ui.sel, md, "open"});
-                yy += 26;
-                if (ui.token_menu_open) {
-                    if (opts.empty()) {
-                        text(dpy, buf, gc, C.muted, x, yy, "no token saved");
-                        yy += 18;
-                    }
-                    for (auto& opt : opts) {
-                        Rect row{x, yy, bw, 20};
-                        bool on = same_addr(opt, cur);
-                        fill(dpy, buf, gc, on ? C.gold : C.bg, row);
-                        stroke(dpy, buf, gc, C.gold, row);
-                        text(dpy, buf, gc, on ? C.bg : C.gold, row.x + 8, row.y + 14,
-                             fit_px(opt, bw - 16));
-                        ui.hits.push_back({Hit::TokenPick, ui.sel, row, opt});
-                        yy += 22;
-                    }
-                }
-                text(dpy, buf, gc, C.gold, x, yy, "New");
-                yy += 16;
-                Rect nb{x, yy, bw, 22};
-                bool editing = ui.knob_edit && ui.knob_edit_bot == ui.sel
-                    && ui.knob_edit_key == "token_new";
-                fill(dpy, buf, gc, C.bg, nb);
-                stroke(dpy, buf, gc, C.gold, nb);
-                if (editing) {
-                    std::string show = ui.knob_edit_buf;
-                    if (!ui.knob_edit_sel) show += "|";
-                    if (ui.knob_edit_sel)
-                        fill(dpy, buf, gc, C.gold, {nb.x + 4, nb.y + 3, nb.w - 8, nb.h - 6});
-                    text(dpy, buf, gc, ui.knob_edit_sel ? C.bg : C.green, nb.x + 8, nb.y + 15,
-                         fit_px(show.empty() ? std::string("|") : show, bw - 16));
-                } else {
-                    text(dpy, buf, gc, C.muted, nb.x + 8, nb.y + 15, "type or paste another token");
-                }
-                ui.hits.push_back({Hit::TokenPick, ui.sel, nb, "new"});
-                yy += 30;
-                ky = yy;
-            }
             const int boxw = 152;
             const int boxh = 50;
             const int boxgap = 10;
