@@ -1,2 +1,2 @@
-0.2g46
-ladder cover splits eth gas from mstr
+0.2g47
+Uniswap ladder drops leverage. The stop sells the token for MSTR when its price falls the armed percent. The chart draws that ladder as fading blue lines.
