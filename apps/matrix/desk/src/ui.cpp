@@ -633,6 +633,37 @@ std::string ladder_next_line(const nlohmann::json& ctrl, int rung, const std::st
     return buf;
 }
 
+// Saved coin name for this controller. An address is not a name.
+std::string ladder_coin_name(const Bot& b) {
+    auto clean = [](std::string s) {
+        size_t a = s.find_first_not_of(" \t");
+        if (a == std::string::npos) return std::string();
+        size_t z = s.find_last_not_of(" \t");
+        s = s.substr(a, z - a + 1);
+        if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) return std::string();
+        if (s.size() > 12) s.resize(12);
+        for (char& c : s)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return s;
+    };
+    if (b.controller.is_object() && b.controller.contains("symbol")
+        && b.controller["symbol"].is_string()) {
+        std::string s = clean(b.controller["symbol"].get<std::string>());
+        if (!s.empty()) return s;
+    }
+    std::ifstream in(desk_repo() + "/conf/uniswap_ladder_status.json");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    try {
+        auto j = nlohmann::json::parse(ss.str());
+        if (j.is_object() && j.contains("symbol") && j["symbol"].is_string()) {
+            std::string s = clean(j["symbol"].get<std::string>());
+            if (!s.empty()) return s;
+        }
+    } catch (...) {}
+    return {};
+}
+
 // The book refresh keeps a refused start in the status note. Pull that sentence
 // so the hunters card can show it after the toast is gone.
 std::string ladder_hold_line() {
@@ -5907,7 +5938,15 @@ int run_desk(FlaskApi& api) {
                                  : (b.sl_roe <= 45 ? rgb(dpy, cm, 48, 28, 8) : rgb(dpy, cm, 50, 10, 18)), badge);
                 stroke(dpy, buf, gc, slc, badge);
                 text(dpy, buf, gc, slc, badge.x + 6, badge.y + 12, std::string("SL ") + slb);
-                text(dpy, buf, gc, col, r.x + 28, r.y + 18, fit_px(b.name, badge.x - (r.x + 32)));
+                std::string coin = ladder_card ? ladder_coin_name(b) : std::string();
+                int coin_w = coin.empty() ? 0 : static_cast<int>(coin.size()) * CHAR_W;
+                int name_right = badge.x - 6;
+                if (coin_w > 0 && name_right - coin_w - 6 > r.x + 80) {
+                    int coin_x = name_right - coin_w;
+                    text(dpy, buf, gc, C.gold, coin_x, r.y + 18, coin);
+                    name_right = coin_x - 8;
+                }
+                text(dpy, buf, gc, col, r.x + 28, r.y + 18, fit_px(b.name, name_right - (r.x + 28)));
                 double live_roe = 0;
                 std::string live_coin;
                 bool has_roe = bot_live_roe(b, ui.snap, live_roe, live_coin);
@@ -5988,7 +6027,17 @@ int run_desk(FlaskApi& api) {
             }
             int health_w = static_cast<int>(strlen(health)) * CHAR_W;
             int run_w = static_cast<int>(strlen(run)) * CHAR_W;
-            text(dpy, buf, gc, col, x, yy, fit_px(b->name, inner - health_w - run_w - 24));
+            std::string coin = b->id == "hummingbot-uniswap-ladder" ? ladder_coin_name(*b) : std::string();
+            int coin_w = coin.empty() ? 0 : static_cast<int>(coin.size()) * CHAR_W + 12;
+            int name_lim = std::max(40, inner - health_w - run_w - 24 - coin_w - 70);
+            text(dpy, buf, gc, col, x, yy, fit_px(b->name, name_lim));
+            if (!coin.empty()) {
+                int name_w = std::min(static_cast<int>(b->name.size()) * CHAR_W, name_lim);
+                int coin_x = x + name_w + 12;
+                int stop_x = right - run_w - health_w - 8 - 74;
+                if (coin_x + static_cast<int>(coin.size()) * CHAR_W < stop_x)
+                    text(dpy, buf, gc, C.gold, coin_x, yy, coin);
+            }
             text(dpy, buf, gc, b->deactivated ? C.rose : (b->ok ? C.green : C.rose),
                  right - run_w - health_w - 8, yy, health);
             if (b->id == "hummingbot-uniswap-ladder" && !b->deactivated) {
@@ -6917,6 +6966,11 @@ int run_desk(FlaskApi& api) {
                 if (cur.empty() && !opts.empty()) cur = opts.front();
                 int bw = std::min(inner, 460);
                 text(dpy, buf, gc, C.gold, x, yy, "Token");
+                {
+                    std::string coin = ladder_coin_name(*b);
+                    if (!coin.empty())
+                        text(dpy, buf, gc, C.gold, x + 54, yy, coin);
+                }
                 yy += 16;
                 Rect md{x, yy, bw, 22};
                 fill(dpy, buf, gc, ui.token_menu_open ? C.gold : C.bg, md);
