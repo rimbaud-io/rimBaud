@@ -111,6 +111,9 @@ int run_server(Brain& brain) {
     signal(SIGPIPE, SIG_IGN);
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 1;
+    // A ladder start is fork/exec. Without this, the child keeps the listen
+    // socket and the desk's open reply, and the window waits forever.
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     sockaddr_in addr{};
@@ -138,6 +141,7 @@ int run_server(Brain& brain) {
     for (;;) {
         if (spring_stop_requested()) break;
         int c = accept(fd, nullptr, nullptr);
+        if (c >= 0) fcntl(c, F_SETFD, FD_CLOEXEC);
         if (c < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
                 timespec sl{0, 50 * 1000 * 1000};

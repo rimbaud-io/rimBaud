@@ -35,6 +35,7 @@
 #include <vector>
 #include <unistd.h>
 #include <csignal>
+#include <sys/wait.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -1799,9 +1800,35 @@ static json api_ladder_post(const Brain& br, const json& data) {
     if (!step.is_object() || step.empty())
         return {{"ok", false}, {"closes", false}, {"error", "ladder step returned nothing"}};
     if (jbool(step, "continue")) {
-        std::string spawn = "setsid nohup python3 \"" + script
-            + "\" --continue >>/tmp/uniswap-ladder-run.log 2>&1 </dev/null &";
-        std::system(spawn.c_str());
+        // Drop every inherited socket before python starts. A kept client
+        // socket leaves the desk waiting on a reply that never closes.
+        pid_t pid = fork();
+        if (pid == 0) {
+            if (fork() > 0) _exit(0);
+            setsid();
+            int devnull = open("/dev/null", O_RDONLY);
+            int logfd = open("/tmp/uniswap-ladder-run.log",
+                             O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (devnull >= 0) {
+                dup2(devnull, 0);
+                close(devnull);
+            }
+            if (logfd >= 0) {
+                dup2(logfd, 1);
+                dup2(logfd, 2);
+                if (logfd > 2) close(logfd);
+            }
+            int maxfd = static_cast<int>(sysconf(_SC_OPEN_MAX));
+            if (maxfd < 4 || maxfd > 1024) maxfd = 1024;
+            for (int fd = 3; fd < maxfd; ++fd) close(fd);
+            execlp("python3", "python3", script.c_str(), "--continue",
+                   static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        if (pid > 0) {
+            int st = 0;
+            waitpid(pid, &st, 0);
+        }
     }
     std::string note = jstr(step, "note");
     if (note.empty()) note = jstr(step, "error", "ladder step finished");
