@@ -749,7 +749,7 @@ def _wallet_from_copy_yml():
     m_key = re.search(r"(?m)^hyperliquid_perpetual_secret_key:\s*(\S+)", text)
     if not m_addr or not m_key:
         raise RuntimeError("Copy connector yml missing address/secret")
-    pw = os.environ.get("CONFIG_PASSWORD") or os.environ.get("HL_PW") or "Dan2Delion"
+    pw = os.environ.get("CONFIG_PASSWORD") or os.environ.get("HL_PW") or "change-me"
 
     def _dec(hexstr: str) -> bytes:
         raw = bytes.fromhex(hexstr.strip())

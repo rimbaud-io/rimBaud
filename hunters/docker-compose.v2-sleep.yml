@@ -72,7 +72,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-bollinger-v1
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_bollinger-v1.yml
 
   hummingbot-v2-bollinger-v2:
@@ -98,7 +98,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-bollinger-v2
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_bollinger-v2.yml
 
   hummingbot-v2-bollingrid:
@@ -124,7 +124,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-bollingrid
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_bollingrid.yml
 
   hummingbot-v2-macd-bb:
@@ -150,7 +150,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-macd-bb
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_macd-bb.yml
 
   hummingbot-v2-dman-v3:
@@ -176,7 +176,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-dman-v3
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_dman-v3.yml
 
   hummingbot-v2-supertrend:
@@ -202,7 +202,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-supertrend
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_supertrend.yml
 
   hummingbot-v2-ai-livestream:
@@ -228,7 +228,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-ai-livestream
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_ai-livestream.yml
 
   hummingbot-v2-pmm-dynamic:
@@ -254,7 +254,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-pmm-dynamic
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_pmm-dynamic.yml
 
   hummingbot-v2-grid-strike:
@@ -280,7 +280,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-grid-strike
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_grid-strike.yml
 
   hummingbot-v2-multi-grid:
@@ -306,7 +306,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-multi-grid
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_multi-grid.yml
 
   hummingbot-v2-stat-arb:
@@ -332,7 +332,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-stat-arb
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_stat-arb.yml
 
   hummingbot-v2-hedge:
@@ -358,7 +358,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-hedge
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_hedge.yml
 
   hummingbot-v2-pmm-v1:
@@ -384,7 +384,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-pmm-v1
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_pmm-v1.yml
 
   hummingbot-v2-pmm-mister:
@@ -410,7 +410,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-pmm-mister
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_pmm-mister.yml
 
   hummingbot-v2-qgrid:
@@ -436,7 +436,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-qgrid
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_qgrid.yml
 
   hummingbot-v2-arb:
@@ -462,7 +462,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-arb
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_arb.yml
 
   hummingbot-v2-xemm:
@@ -488,7 +488,7 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-xemm
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_xemm.yml
 
   hummingbot-v2-lp:
@@ -514,5 +514,5 @@ services:
       - ./hummingbot/strategy_v2/executors/dca_executor/dca_executor.py:/home/hummingbot/hummingbot/strategy_v2/executors/dca_executor/dca_executor.py
     container_name: hummingbot-v2-lp
     environment:
-      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-Dan2Delion}
+      - CONFIG_PASSWORD=${CONFIG_PASSWORD:-change-me}
       - SCRIPT_CONFIG=v2_lp.yml
