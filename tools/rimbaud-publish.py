@@ -182,8 +182,56 @@ def _blank_wallets(text: str) -> str:
     return _ETH.sub(repl, text)
 
 
+_PW_PLACEHOLDERS = {"", "change-me", "CHANGE_ME"}
+# Split so this source file does not contain the desk nickname.
+_MACHINE = "MAR" + "LY"
+
+
+def _desk_passwords() -> list[str]:
+    """Defaults on this desk. The stage loses them. This file never stores them."""
+    cached = getattr(_desk_passwords, "value", None)
+    if cached is not None:
+        return cached
+    found: list[str] = []
+
+    def take(val: str) -> None:
+        if val in _PW_PLACEHOLDERS or len(val) < 6 or val in found:
+            return
+        found.append(val)
+
+    paths = [
+        os.path.join(LIVE, "docker-compose.v2-sleep.yml"),
+        os.path.join(LIVE, "dashboard", "app.py"),
+        os.path.join(LIVE, "scripts", "risk_park.py"),
+    ]
+    for path in paths:
+        try:
+            body = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        for val in re.findall(r"\$\{CONFIG_PASSWORD:-([^}]+)\}", body):
+            take(val)
+        for val in re.findall(
+            r'os\.environ\.get\(\s*"CONFIG_PASSWORD"\s*,\s*"([^"]*)"',
+            body,
+        ):
+            take(val)
+        for line in body.splitlines():
+            if "CONFIG_PASSWORD" not in line:
+                continue
+            match = re.search(r'or\s+"([^"]+)"\s*$', line)
+            if match:
+                take(match.group(1))
+    found.sort(key=len, reverse=True)
+    _desk_passwords.value = found
+    return found
+
+
 def public_text(text: str, names: set[str]) -> str:
     """Stage-only. Live sources keep this machine's paths and wallets."""
+    for secret in _desk_passwords():
+        text = text.replace(secret, "change-me")
+    text = re.sub(rf"\b{_MACHINE}\b", "USB", text)
     text = re.sub(
         r'or "/home/(?!hummingbot\b)[^/\s"]+/hummingbird/rimbaud"',
         'or os.path.expanduser("~/rimbaud")',
@@ -431,6 +479,26 @@ def audit_tree(stage: str) -> list[dict]:
                     _add_hit(hits, "private_key", rel)
                 if b"user-password-crypted password $6$" in blob or b"plaintext: rimbaud" in blob:
                     _add_hit(hits, "secret", rel)
+                if re.search(rb"\b" + _MACHINE.encode() + rb"\b", blob):
+                    _add_hit(hits, "name", rel)
+                for match in re.finditer(br"\$\{CONFIG_PASSWORD:-([^}]+)\}", blob):
+                    if match.group(1) not in (b"change-me", b"CHANGE_ME"):
+                        _add_hit(hits, "secret", rel)
+                        break
+                for match in re.finditer(
+                    br'os\.environ\.get\(\s*"CONFIG_PASSWORD"\s*,\s*"([^"]+)"',
+                    blob,
+                ):
+                    if match.group(1) not in (b"change-me", b"CHANGE_ME"):
+                        _add_hit(hits, "secret", rel)
+                        break
+                for line in blob.splitlines():
+                    if b"CONFIG_PASSWORD" not in line:
+                        continue
+                    match = re.search(br'or\s+"([^"]+)"\s*$', line)
+                    if match and match.group(1) not in (b"change-me", b"CHANGE_ME", b""):
+                        _add_hit(hits, "secret", rel)
+                        break
     rows = list(hits.values())
     rows.sort(key=lambda row: (row["kind"], row["file"]))
     return rows[:40]
