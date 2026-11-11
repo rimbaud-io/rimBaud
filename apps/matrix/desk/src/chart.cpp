@@ -1586,6 +1586,10 @@ int main(int argc, char** argv) {
     double hold_live_until = 0;
     Rect plot_r{};
     double plot_lo = 0, plot_hi = 1;
+    // 0 shows every loaded candle. A positive count is the zoomed window.
+    // zoom_right_t is the candle that sits on the right edge. 0 follows the newest.
+    int zoom_n = 0;
+    long long zoom_right_t = 0;
     int hover_oi = -1, hover_line = -1;
     int drag_oi = -1, drag_line = -1;
     const char* IVS[] = {"5m", "15m", "1h"};
@@ -1678,6 +1682,32 @@ int main(int argc, char** argv) {
         refresh_entry_sets(entry_sets, ov, coin, bot_id);
     };
 
+    auto reset_zoom = [&]() {
+        zoom_n = 0;
+        zoom_right_t = 0;
+    };
+    auto visible_span = [&](int& left, int& vis) {
+        int n = static_cast<int>(candles.size());
+        left = 0;
+        vis = n;
+        if (n <= 0) return;
+        vis = zoom_n <= 0 ? n : std::max(8, std::min(zoom_n, n));
+        int right = n;
+        if (zoom_right_t > 0) {
+            bool found = false;
+            for (int i = 0; i < n; ++i) {
+                if (candles[i].t >= zoom_right_t) {
+                    right = i + 1;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) right = n;
+            if (right < vis) right = vis;
+            if (right > n) right = n;
+        }
+        left = right - vis;
+    };
     auto paint = [&]() {
         hits.clear();
         fill(bg, {0, 0, W, H});
@@ -1751,18 +1781,25 @@ int main(int argc, char** argv) {
         if (candles.empty())
             txt(white, plot.x + 12, plot.y + 24, err.empty() ? "no candles yet" : ascii(err, 50));
 
+        int view_left = 0, view_n = 0;
+        visible_span(view_left, view_n);
+        bool zoomed = zoom_n > 0 && view_n < static_cast<int>(candles.size());
         double lo = 1e99, hi = -1e99;
-        for (auto& c : candles) { lo = std::min(lo, c.l); hi = std::max(hi, c.h); }
-        if (hi <= lo) {
+        for (int i = view_left; i < view_left + view_n && i < static_cast<int>(candles.size()); ++i) {
+            lo = std::min(lo, candles[i].l);
+            hi = std::max(hi, candles[i].h);
+        }
+        if (!zoomed && hi <= lo) {
             for (auto& o : ov) {
                 if (o.entry > 0) { lo = std::min(lo, o.entry); hi = std::max(hi, o.entry); }
             }
         }
         double last_px = candles.empty() ? 0 : candles.back().c;
+        if (zoomed && hi <= lo) { lo = 0; hi = 1; }
         std::vector<NextEntry> nexts;
         nexts.reserve(ov.size());
         for (auto& o : ov) nexts.push_back(make_entry(o, entry_sets, coin, last_px));
-        for (int oi_n = 0; oi_n < (int)ov.size(); ++oi_n) {
+        if (!zoomed) for (int oi_n = 0; oi_n < (int)ov.size(); ++oi_n) {
             auto& o = ov[oi_n];
             auto bump = [&](double p) {
                 if (p > 0) { lo = std::min(lo, p); hi = std::max(hi, p); }
@@ -1828,10 +1865,10 @@ int main(int argc, char** argv) {
             XSetLineAttributes(dpy, gc, 1, LineSolid, CapButt, JoinMiter);
         }
 
-        if (!candles.empty()) {
-            double cw = std::max(2.0, (double)plot.w / (double)candles.size());
-            for (int i = 0; i < (int)candles.size(); ++i) {
-                auto& c = candles[i];
+        if (view_n > 0) {
+            double cw = std::max(2.0, (double)plot.w / (double)view_n);
+            for (int i = 0; i < view_n; ++i) {
+                auto& c = candles[view_left + i];
                 int x0 = plot.x + (int)(i * cw);
                 int mid = x0 + (int)(cw / 2);
                 int y_h = ypx(c.h), y_l = ypx(c.l), y_o = ypx(c.o), y_c = ypx(c.c);
@@ -2128,12 +2165,41 @@ int main(int argc, char** argv) {
             } else if (e.type == KeyPress) {
                 KeySym ks = XLookupKeysym(&e.xkey, 0);
                 if (ks == XK_q || ks == XK_Escape) run = false;
-                else if (ks == XK_h) { use_hl = true; paint(); load_candles(); paint(); }
-                else if (ks == XK_b) { use_hl = false; paint(); load_candles(); paint(); }
-                else if (ks == XK_1) { iv = "5m"; paint(); load_candles(); paint(); }
-                else if (ks == XK_2) { iv = "15m"; paint(); load_candles(); paint(); }
-                else if (ks == XK_3) { iv = "1h"; paint(); load_candles(); paint(); }
+                else if (ks == XK_h) { use_hl = true; reset_zoom(); paint(); load_candles(); paint(); }
+                else if (ks == XK_b) { use_hl = false; reset_zoom(); paint(); load_candles(); paint(); }
+                else if (ks == XK_1) { iv = "5m"; reset_zoom(); paint(); load_candles(); paint(); }
+                else if (ks == XK_2) { iv = "15m"; reset_zoom(); paint(); load_candles(); paint(); }
+                else if (ks == XK_3) { iv = "1h"; reset_zoom(); paint(); load_candles(); paint(); }
                 else if (ks == XK_r) { load_candles(); load_meta(); paint(); }
+            } else if (e.type == ButtonPress && (e.xbutton.button == 4 || e.xbutton.button == 5)) {
+                int mx = e.xbutton.x, my = e.xbutton.y;
+                if (drag_line < 0 && inside(plot_r, mx, my) && candles.size() >= 8) {
+                    int left = 0, vis = 0;
+                    visible_span(left, vis);
+                    int n = static_cast<int>(candles.size());
+                    double frac = (double)(mx - plot_r.x) / std::max(1, plot_r.w);
+                    if (frac < 0) frac = 0;
+                    if (frac > 1) frac = 1;
+                    int anchor = left + static_cast<int>(frac * vis);
+                    if (anchor < 0) anchor = 0;
+                    if (anchor >= n) anchor = n - 1;
+                    bool zin = e.xbutton.button == 4;
+                    int nvis = vis;
+                    if (zin) nvis = std::max(8, static_cast<int>(std::lround(vis * 0.80)));
+                    else nvis = std::min(n, static_cast<int>(std::lround(vis * 1.25)));
+                    if (nvis == vis) nvis = zin ? std::max(8, vis - 4) : std::min(n, vis + 4);
+                    if (nvis >= n) {
+                        reset_zoom();
+                    } else {
+                        int nleft = anchor - static_cast<int>(std::lround(frac * nvis));
+                        if (nleft < 0) nleft = 0;
+                        if (nleft > n - nvis) nleft = n - nvis;
+                        int nright = nleft + nvis;
+                        zoom_n = nvis;
+                        zoom_right_t = nright >= n ? 0 : candles[nright - 1].t;
+                    }
+                    paint();
+                }
             } else if (e.type == ButtonPress && e.xbutton.button == 1) {
                 int mx = e.xbutton.x, my = e.xbutton.y;
                 bool hit = false;
@@ -2143,18 +2209,20 @@ int main(int argc, char** argv) {
                     if (!inside(h.r, mx, my)) continue;
                     hk = h.kind;
                     if (h.kind == 3) { run = false; hit = true; break; }
-                    if (h.kind == 0) use_hl = (h.i == 0);
+                    if (h.kind == 0) { use_hl = (h.i == 0); reset_zoom(); }
                     else if (h.kind == 1 && h.i >= 0 && h.i < (int)coins.size()) {
                         coin = coins[h.i];
+                        reset_zoom();
                         std::string t = "rimBaud // CHART  " + coin;
                         XStoreName(dpy, win, t.c_str());
                     }
-                    else if (h.kind == 2) iv = IVS[h.i];
+                    else if (h.kind == 2) { iv = IVS[h.i]; reset_zoom(); }
                     else if (h.kind == 6) {
                         if (h.i < 0) hunter_menu = !hunter_menu;
                         else if (h.i < (int)hunters.size()) {
                             bot_id = hunters[h.i].id;
                             hunter_menu = false;
+                            reset_zoom();
                             auto jump = first_pos_coin(home, bot_id);
                             if (!jump.empty()) coin = jump;
                             std::string t = "rimBaud // CHART  " + coin + "  " + hunters[h.i].name;
