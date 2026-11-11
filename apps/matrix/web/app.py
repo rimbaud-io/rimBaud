@@ -439,7 +439,7 @@ BOT_SL_FILE = os.path.join(CONF_DIR, "bot_sl.json")
 DESK_BIAS_FILE = os.path.join(CONF_DIR, "desk_bias.json")
 PILOT_BIAS_FILE = os.path.join(CONF_DIR, "pilot_bias.json")
 _DESK_BIAS_LOCK = threading.Lock()
-CONFIG_PASSWORD = os.environ.get("CONFIG_PASSWORD", "Dan2Delion")
+CONFIG_PASSWORD = os.environ.get("CONFIG_PASSWORD", "change-me")
 ENCRYPT_CONTAINERS = (
     "hummingbot-hl",
     "hummingbot-surfn",
