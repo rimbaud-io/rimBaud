@@ -3414,7 +3414,7 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
         case Hit::Chart:
             return h.key.empty() ? "open price chart window" : ("open " + h.key + " chart");
         case Hit::Blade:
-            return "open bladeRunner — BTC tape, Wyckoff distribution. No order.";
+            return "open bladeRunner — live BTC 5m, 15m, 4h. Pattern blocks. No order.";
         case Hit::Quit:
             return "quit matrix (CLOSE or window X)";
         case Hit::PackSave:
@@ -9329,20 +9329,20 @@ int run_desk(FlaskApi& api) {
                                 auto s = p.rfind('/');
                                 if (s != std::string::npos) dir = p.substr(0, s);
                             }
-                            std::string bin = dir + "/rimbaud-blade";
+                            std::string bin = dir + "/../rimbaud_bladerunner/rimbaud-bladerunner";
                             if (access(bin.c_str(), X_OK) != 0)
-                                bin = dir + "/freiquell-blade";
+                                bin = dir + "/rimbaud-blade";
                             pid_t pid = fork();
                             if (pid == 0) {
                                 int z = open("/dev/null", O_RDWR);
                                 if (z >= 0) { dup2(z, 0); if (z > 2) close(z); }
-                                execl(bin.c_str(), "rimbaud-blade", static_cast<char*>(nullptr));
+                                execl(bin.c_str(), "rimbaud-bladerunner", static_cast<char*>(nullptr));
                                 _exit(127);
                             }
                             if (pid > 0) {
                                 blade_pid = pid;
-                                ui.say("bladeRunner  BTC  ·  records the tape  ·  no order");
-                            } else ui.say("could not launch rimbaud-blade");
+                                ui.say("bladeRunner  BTC  5m 15m 4h  ·  pattern blocks  ·  no order");
+                            } else ui.say("could not launch rimbaud-bladerunner");
                             redraw();
                         } else if (h.kind == Hit::Chart) {
                             std::string coin = h.key;
