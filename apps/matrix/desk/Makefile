@@ -20,16 +20,20 @@ SQL ?= /lib/x86_64-linux-gnu/libsqlite3.so.0
 SRC = src/main.cpp src/http.cpp src/api.cpp src/ui.cpp
 BIN = rimbaud-desk
 CHART = rimbaud-chart
+BLADE = rimbaud-blade
 
 .PHONY: all clean run headless
 
-all: $(BIN) $(CHART)
+all: $(BIN) $(CHART) $(BLADE)
 
 $(BIN): $(SRC) src/http.hpp src/api.hpp src/ui.hpp ../../../third_party/nlohmann/json.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $(SRC) $(LDFLAGS) $(SQL)
 
 $(CHART): src/chart.cpp src/http.cpp src/https.cpp src/http.hpp src/https.hpp ../../../third_party/nlohmann/json.hpp
 	$(CXX) $(CXXFLAGS) -o $@ src/chart.cpp src/http.cpp src/https.cpp $(LDFLAGS) -lssl -lcrypto
+
+$(BLADE): src/bladerunner.cpp src/https.cpp src/https.hpp ../../../third_party/nlohmann/json.hpp
+	$(CXX) $(CXXFLAGS) -o $@ src/bladerunner.cpp src/https.cpp $(LDFLAGS) -lssl -lcrypto
 
 run: $(BIN)
 	./$(BIN)
@@ -38,4 +42,4 @@ headless: $(BIN)
 	./$(BIN) --headless
 
 clean:
-	rm -f $(BIN) $(CHART) freiquell-desk freiquell-chart
+	rm -f $(BIN) $(CHART) $(BLADE) freiquell-desk freiquell-chart freiquell-blade
