@@ -14,6 +14,7 @@
 
 // bladeRunner. Three live BTC charts: 5m, 15m, 4h.
 // A colored block is drawn on the bars where a pattern is recognized.
+// Two more windows: long and short size, and an easy volume read.
 // Sends no order.
 
 #include "https.hpp"
@@ -60,6 +61,30 @@ struct Read {
     int bc_i = -1, ar_i = -1, psy_i = -1, st_i = -1;
     int utad_i = -1, sow_i = -1, lpsy_i = -1;
     std::string note;
+};
+
+struct SideRow {
+    const char* iv = "";
+    std::string err;
+    double long_acct = -1;
+    double short_acct = -1;
+    double long_top = -1;
+    double short_top = -1;
+    double buy = 0;
+    double sell = 0;
+    std::vector<double> acct_hist;
+};
+
+struct VolRow {
+    const char* iv = "";
+    double last = 0;
+    double avg20 = 0;
+    double ratio = 0;
+    std::string pace = "waiting";
+    std::string lean = "";
+    std::string effort = "";
+    std::vector<double> bars;
+    std::vector<int> up;
 };
 
 static std::string repo_root() {
@@ -444,6 +469,158 @@ static int self_check() {
     return 0;
 }
 
+static bool num_of(const json& j, const char* key, double& out) {
+    if (!j.is_object() || !j.contains(key)) return false;
+    try {
+        const auto& x = j[key];
+        if (x.is_number()) out = x.get<double>();
+        else if (x.is_string()) out = std::stod(x.get<std::string>());
+        else return false;
+    } catch (...) { return false; }
+    return true;
+}
+
+static json fetch_json(const std::string& host, const std::string& path, std::string& err) {
+    auto r = https_request(host, 443, "GET", path);
+    if (!r.error.empty()) { err = r.error; return {}; }
+    if (r.status != 200) { err = "HTTP " + std::to_string(r.status); return {}; }
+    try {
+        err.clear();
+        return json::parse(r.body.empty() ? "null" : r.body);
+    } catch (...) {
+        err = "bad json";
+        return {};
+    }
+}
+
+static void read_ratio(const json& j, double& lng, double& sht, std::vector<double>* hist) {
+    if (!j.is_array() || j.empty()) return;
+    if (hist) {
+        hist->clear();
+        for (auto& row : j) {
+            double L = 0;
+            if (num_of(row, "longAccount", L)) hist->push_back(L);
+        }
+    }
+    num_of(j.back(), "longAccount", lng);
+    num_of(j.back(), "shortAccount", sht);
+}
+
+static long long bar_ms(const char* iv) {
+    std::string s = iv ? iv : "";
+    if (s == "5m") return 300000LL;
+    if (s == "15m") return 900000LL;
+    if (s == "4h") return 14400000LL;
+    return 0;
+}
+
+static void read_volume(const std::vector<Candle>& cs, VolRow& v) {
+    int n = static_cast<int>(cs.size());
+    v.bars.clear();
+    v.up.clear();
+    if (n < 22) {
+        v.pace = "need bars";
+        v.effort = "";
+        v.lean = "";
+        return;
+    }
+    int from = std::max(0, n - 48);
+    for (int i = from; i < n; ++i) {
+        v.bars.push_back(cs[i].v);
+        v.up.push_back(cs[i].c >= cs[i].o ? 1 : 0);
+    }
+    // The newest candle is still filling. Score the last closed one.
+    int use = n - 1;
+    long long step = bar_ms(v.iv);
+    long long now = static_cast<long long>(time(nullptr)) * 1000LL;
+    if (step > 0 && cs[use].t + step > now) use = n - 2;
+    v.last = cs[use].v;
+    int avg_from = use - 19;
+    if (avg_from < 0) avg_from = 0;
+    double sum = 0;
+    int avg_n = 0;
+    for (int i = avg_from; i <= use; ++i) {
+        sum += cs[i].v;
+        avg_n++;
+    }
+    v.avg20 = avg_n > 0 ? sum / avg_n : 0;
+    v.ratio = v.avg20 > 0 ? v.last / v.avg20 : 0;
+    if (v.ratio < 0.7) v.pace = "quiet";
+    else if (v.ratio < 1.3) v.pace = "ordinary";
+    else if (v.ratio < 2.2) v.pace = "heavy";
+    else v.pace = "climax";
+    double older = 0, newer = 0;
+    for (int i = use - 9; i <= use - 5; ++i) if (i >= 0) older += cs[i].v;
+    for (int i = use - 4; i <= use; ++i) if (i >= 0) newer += cs[i].v;
+    if (older > 0 && newer > older * 1.15) v.lean = "volume rising";
+    else if (older > 0 && newer < older * 0.85) v.lean = "volume fading";
+    else v.lean = "volume steady";
+    double rng = cs[use].h - cs[use].l;
+    double avg_rng = 0;
+    for (int i = avg_from; i <= use; ++i) avg_rng += cs[i].h - cs[i].l;
+    if (avg_n > 0) avg_rng /= avg_n;
+    if (v.ratio >= 1.5 && avg_rng > 0 && rng >= avg_rng * 1.3)
+        v.effort = cs[use].c >= cs[use].o ? "drive up" : "drive down";
+    else if (v.ratio >= 1.5 && avg_rng > 0 && rng < avg_rng * 0.8)
+        v.effort = "absorption";
+    else if (v.ratio < 0.7)
+        v.effort = "quiet tape";
+    else
+        v.effort = "ordinary tape";
+}
+
+static std::string grouped(long long n) {
+    bool neg = n < 0;
+    if (neg) n = -n;
+    std::string s = std::to_string(n);
+    std::string o;
+    int c = 0;
+    for (int i = static_cast<int>(s.size()) - 1; i >= 0; --i) {
+        if (c && c % 3 == 0) o.push_back(',');
+        o.push_back(s[i]);
+        ++c;
+    }
+    std::reverse(o.begin(), o.end());
+    if (neg) o.insert(o.begin(), '-');
+    return o;
+}
+
+static std::string pct1(double x) {
+    char b[24];
+    snprintf(b, sizeof(b), "%.1f%%", x * 100.0);
+    return b;
+}
+
+static std::string usd_short(double x) {
+    char b[32];
+    if (x >= 1e9) snprintf(b, sizeof(b), "$%.2fB", x / 1e9);
+    else if (x >= 1e6) snprintf(b, sizeof(b), "$%.0fM", x / 1e6);
+    else snprintf(b, sizeof(b), "$%.0f", x);
+    return b;
+}
+
+static std::string btc_amt(double x) {
+    if (x >= 100.0) return grouped(static_cast<long long>(std::llround(x))) + " BTC";
+    char b[32];
+    snprintf(b, sizeof(b), "%.1f BTC", x);
+    return b;
+}
+
+static const char* crowd(double long_pct) {
+    if (long_pct < 0) return "waiting";
+    if (long_pct >= 0.58) return "lean long";
+    if (long_pct <= 0.42) return "lean short";
+    return "balanced";
+}
+
+static const char* taker_word(double buy, double sell) {
+    double s = buy + sell;
+    if (s <= 0) return "no taker print";
+    if (buy >= sell * 1.15) return "buyers hitting";
+    if (sell >= buy * 1.15) return "sellers hitting";
+    return "takers mixed";
+}
+
 static unsigned long rgb(Display* dpy, Colormap cm, int r, int g, int b) {
     XColor c{};
     c.red = static_cast<unsigned short>(r * 257);
@@ -475,7 +652,9 @@ int main(int argc, char** argv) {
         if (a == "--dump") dump = true;
         else if (a == "--help") {
             printf("bladeRunner — live BTC 5m, 15m, and 4h.\n"
-                   "Colored blocks mark the pattern on each chart. Sends no order.\n"
+                   "Colored blocks mark the pattern on each chart.\n"
+                   "A second window shows long and short size. A third reads volume.\n"
+                   "Sends no order.\n"
                    "  --dump    print the three reads, no window\n"
                    "  --check   synthetic distribution and double top\n");
             return 0;
@@ -486,6 +665,14 @@ int main(int argc, char** argv) {
     panes[0].iv = "5m";
     panes[1].iv = "15m";
     panes[2].iv = "4h";
+    SideRow sides[3];
+    VolRow vols[3];
+    for (int i = 0; i < 3; ++i) {
+        sides[i].iv = panes[i].iv;
+        vols[i].iv = panes[i].iv;
+    }
+    double oi_btc = 0, oi_usd = 0;
+    std::string oi_err;
 
     auto refresh = [&]() {
         json status;
@@ -509,6 +696,71 @@ int main(int argc, char** argv) {
             for (auto& b : p.blocks) row["patterns"].push_back(b.name);
             if (!p.err.empty()) row["error"] = p.err;
             status["panes"].push_back(row);
+            read_volume(p.candles, vols[static_cast<int>(&p - panes)]);
+        }
+        {
+            std::string err;
+            auto oi = fetch_json("fapi.binance.com", "/fapi/v1/openInterest?symbol=BTCUSDT", err);
+            double got = 0;
+            if (num_of(oi, "openInterest", got) && got > 0) {
+                oi_btc = got;
+                oi_err.clear();
+            } else if (!err.empty()) {
+                oi_err = err;
+            }
+            double px = 0;
+            if (!panes[0].candles.empty()) px = panes[0].candles.back().c;
+            if (oi_btc > 0 && px > 0) oi_usd = oi_btc * px;
+        }
+        status["open_interest_btc"] = oi_btc;
+        status["open_interest_usd"] = oi_usd;
+        if (!oi_err.empty()) status["open_interest_error"] = oi_err;
+        status["sides"] = json::array();
+        status["volume"] = json::array();
+        for (int i = 0; i < 3; ++i) {
+            std::string iv = panes[i].iv;
+            std::string e1, e2, e3;
+            auto g = fetch_json("fapi.binance.com",
+                "/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=" + iv + "&limit=30", e1);
+            auto t = fetch_json("fapi.binance.com",
+                "/futures/data/topLongShortPositionRatio?symbol=BTCUSDT&period=" + iv + "&limit=30", e2);
+            auto k = fetch_json("fapi.binance.com",
+                "/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=" + iv + "&limit=30", e3);
+            if (g.is_array() && !g.empty())
+                read_ratio(g, sides[i].long_acct, sides[i].short_acct, &sides[i].acct_hist);
+            if (t.is_array() && !t.empty())
+                read_ratio(t, sides[i].long_top, sides[i].short_top, nullptr);
+            if (k.is_array() && !k.empty()) {
+                num_of(k.back(), "buyVol", sides[i].buy);
+                num_of(k.back(), "sellVol", sides[i].sell);
+            }
+            sides[i].err.clear();
+            if (sides[i].long_acct < 0) {
+                if (!e1.empty()) sides[i].err = e1;
+                else if (!e2.empty()) sides[i].err = e2;
+                else if (!e3.empty()) sides[i].err = e3;
+            }
+            json row;
+            row["iv"] = iv;
+            row["long_accounts"] = sides[i].long_acct;
+            row["short_accounts"] = sides[i].short_acct;
+            row["long_top"] = sides[i].long_top;
+            row["short_top"] = sides[i].short_top;
+            row["taker_buy"] = sides[i].buy;
+            row["taker_sell"] = sides[i].sell;
+            row["accounts"] = crowd(sides[i].long_acct);
+            row["takers"] = taker_word(sides[i].buy, sides[i].sell);
+            if (!sides[i].err.empty()) row["error"] = sides[i].err;
+            status["sides"].push_back(row);
+            json vr;
+            vr["iv"] = iv;
+            vr["last"] = vols[i].last;
+            vr["avg20"] = vols[i].avg20;
+            vr["ratio"] = vols[i].ratio;
+            vr["pace"] = vols[i].pace;
+            vr["lean"] = vols[i].lean;
+            vr["effort"] = vols[i].effort;
+            status["volume"].push_back(vr);
         }
         ensure_dir();
         std::ofstream out(repo_root() + "/conf/bladerunner/status.json", std::ios::trunc);
@@ -523,6 +775,24 @@ int main(int argc, char** argv) {
             for (auto& b : p.blocks) printf("  [%s]", b.name.c_str());
             if (!p.err.empty()) printf("  %s", p.err.c_str());
             printf("\n");
+        }
+        printf("LONG SHORT  oi %s", btc_amt(oi_btc).c_str());
+        if (oi_usd > 0) printf("  %s", usd_short(oi_usd).c_str());
+        if (!oi_err.empty()) printf("  %s", oi_err.c_str());
+        printf("\n");
+        for (int i = 0; i < 3; ++i) {
+            printf("  %s accounts %s / %s %s   top %s / %s   %s\n",
+                   sides[i].iv,
+                   sides[i].long_acct < 0 ? "-" : pct1(sides[i].long_acct).c_str(),
+                   sides[i].short_acct < 0 ? "-" : pct1(sides[i].short_acct).c_str(),
+                   crowd(sides[i].long_acct),
+                   sides[i].long_top < 0 ? "-" : pct1(sides[i].long_top).c_str(),
+                   sides[i].short_top < 0 ? "-" : pct1(sides[i].short_top).c_str(),
+                   taker_word(sides[i].buy, sides[i].sell));
+            if (!sides[i].err.empty()) printf("    %s\n", sides[i].err.c_str());
+            printf("  volume %s  %.2fx %s  %s  %s\n",
+                   vols[i].iv, vols[i].ratio, vols[i].pace.c_str(),
+                   vols[i].lean.c_str(), vols[i].effort.c_str());
         }
         bool any = false;
         for (auto& p : panes) if (!p.candles.empty()) any = true;
@@ -601,6 +871,69 @@ int main(int argc, char** argv) {
         XSetForeground(dpy, gc, c);
         XDrawString(dpy, buf, gc, x, y, a.c_str(), static_cast<int>(a.size()));
     };
+
+    struct Board {
+        Window win = 0;
+        Pixmap buf = 0;
+        int W = 680;
+        int H = 620;
+        int bw = 0;
+        int bh = 0;
+        int x = 70;
+        int y = 60;
+        Rect close{};
+    };
+    Board side;
+    Board volw;
+    int sw = DisplayWidth(dpy, scr);
+    int sh = DisplayHeight(dpy, scr);
+    side.H = 620;
+    volw.W = 680;
+    volw.H = 520;
+    if (sw >= 1700) {
+        side.x = std::min(sw - side.W - 24, 1260);
+        side.y = 36;
+        if (side.y + side.H + 12 + volw.H > sh - 8) {
+            int fit = sh - side.y - 36;
+            side.H = std::max(400, fit / 2 - 6);
+            volw.H = std::max(340, fit - side.H - 12);
+        }
+        volw.x = side.x;
+        volw.y = side.y + side.H + 12;
+        int room = sw - side.x - 16;
+        if (room < side.W) {
+            side.W = std::max(520, room);
+            volw.W = side.W;
+        }
+    } else {
+        side.x = 70;
+        side.y = 48;
+        volw.x = 96;
+        volw.y = 78;
+        side.H = std::min(side.H, std::max(400, sh - 80));
+        volw.H = std::min(volw.H, std::max(360, sh - 80));
+    }
+    auto open_board = [&](Board& b, const char* name) {
+        b.win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), b.x, b.y, b.W, b.H, 1, gold, bg);
+        XStoreName(dpy, b.win, name);
+        XSizeHints box{};
+        box.flags = PMinSize;
+        box.min_width = 520;
+        box.min_height = 340;
+        XSetWMNormalHints(dpy, b.win, &box);
+        XSetWMProtocols(dpy, b.win, &wm_delete, 1);
+        XSelectInput(dpy, b.win, ExposureMask | StructureNotifyMask | ButtonPressMask | KeyPressMask);
+        XMapWindow(dpy, b.win);
+    };
+    auto ensure_board = [&](Board& b) {
+        if (b.buf && b.bw == b.W && b.bh == b.H) return;
+        if (b.buf) XFreePixmap(dpy, b.buf);
+        b.buf = XCreatePixmap(dpy, b.win, std::max(b.W, 1), std::max(b.H, 1), DefaultDepth(dpy, scr));
+        b.bw = b.W;
+        b.bh = b.H;
+    };
+    open_board(side, "rimBaud // BLADE LONG SHORT");
+    open_board(volw, "rimBaud // BLADE VOLUME");
 
     Rect close_r{};
     bool quit = false;
@@ -707,37 +1040,268 @@ int main(int argc, char** argv) {
         XCopyArea(dpy, buf, win, gc, 0, 0, W, H, 0, 0);
     };
 
+    auto paint_side = [&]() {
+        Board& b = side;
+        if (b.W < 200 || b.H < 200) return;
+        ensure_board(b);
+        auto fillb = [&](unsigned long c, Rect r) {
+            if (r.w <= 0 || r.h <= 0) return;
+            XSetForeground(dpy, gc, c);
+            XFillRectangle(dpy, b.buf, gc, r.x, r.y, r.w, r.h);
+        };
+        auto strokeb = [&](unsigned long c, Rect r) {
+            if (r.w <= 1 || r.h <= 1) return;
+            XSetForeground(dpy, gc, c);
+            XDrawRectangle(dpy, b.buf, gc, r.x, r.y, r.w - 1, r.h - 1);
+        };
+        auto txtb = [&](unsigned long c, int x, int y, const std::string& s) {
+            auto a = ascii(s);
+            if (a.empty() || x >= b.W - 8) return;
+            int room = std::max(1, (b.W - x - 8) / 9);
+            if (static_cast<int>(a.size()) > room) a.resize(room);
+            XSetForeground(dpy, gc, c);
+            XDrawString(dpy, b.buf, gc, x, y, a.c_str(), static_cast<int>(a.size()));
+        };
+        fillb(bg, {0, 0, b.W, b.H});
+        txtb(gold, 14, 22, "rimBaud  //  LONG  SHORT");
+        txtb(muted, 14, 40, "Binance BTC perpetual. Long size and short size match.");
+        b.close = {b.W - 78, 8, 64, 22};
+        fillb(tone_fill[1], b.close);
+        strokeb(rose, b.close);
+        txtb(rose, b.close.x + 10, b.close.y + 16, "CLOSE");
+
+        txtb(green, 16, 72, "LONG");
+        txtb(rose, b.W / 2 + 8, 72, "SHORT");
+        if (oi_btc > 0) {
+            auto amt = btc_amt(oi_btc);
+            txtb(white, 16, 94, amt);
+            txtb(white, b.W / 2 + 8, 94, amt);
+            if (oi_usd > 0) {
+                auto usd = usd_short(oi_usd);
+                txtb(muted, 16, 112, usd);
+                txtb(muted, b.W / 2 + 8, 112, usd);
+            }
+            txtb(muted, 16, 132, "open interest. every long contract has a short.");
+        } else {
+            txtb(rose, 16, 94, oi_err.empty() ? "waiting for open interest" : oi_err);
+        }
+
+        int top = 150;
+        if (!sides[0].acct_hist.empty()) {
+            Rect sp{16, 142, b.W - 32, 34};
+            fillb(panel, sp);
+            strokeb(border, sp);
+            int midy = sp.y + sp.h / 2;
+            XSetForeground(dpy, gc, grid);
+            XDrawLine(dpy, b.buf, gc, sp.x, midy, sp.x + sp.w, midy);
+            auto& hst = sides[0].acct_hist;
+            int n = static_cast<int>(hst.size());
+            int prevx = 0, prevy = 0;
+            XSetForeground(dpy, gc, green);
+            for (int i = 0; i < n; ++i) {
+                double p = std::min(1.0, std::max(0.0, hst[i]));
+                int x = sp.x + (n <= 1 ? 0 : i * (sp.w - 1) / (n - 1));
+                int y = sp.y + sp.h - 2 - static_cast<int>(p * (sp.h - 4));
+                if (i) XDrawLine(dpy, b.buf, gc, prevx, prevy, x, y);
+                prevx = x;
+                prevy = y;
+            }
+            txtb(muted, 16, 190, "5m accounts that are long. The middle line is 50%.");
+            top = 204;
+        }
+        int room_h = b.H - top - 8;
+        int ph = room_h / 3;
+        if (ph < 64) ph = 64;
+        for (int i = 0; i < 3; ++i) {
+            int y = top + i * ph;
+            auto& s = sides[i];
+            unsigned long tc = textc;
+            if (s.long_acct >= 0.58) tc = green;
+            else if (s.long_acct >= 0 && s.long_acct <= 0.42) tc = rose;
+            std::string title = std::string(s.iv) + "   all accounts   " + crowd(s.long_acct);
+            txtb(tc, 16, y + 14, title);
+            if (s.long_acct < 0) {
+                txtb(rose, 16, y + 34, s.err.empty() ? "waiting" : s.err);
+                continue;
+            }
+            int bw = b.W - 32;
+            Rect bar{16, y + 20, bw, 16};
+            double la = std::min(1.0, std::max(0.0, s.long_acct));
+            int lgw = static_cast<int>(bw * la);
+            fillb(green, {bar.x, bar.y, std::max(lgw, 1), bar.h});
+            fillb(rose, {bar.x + lgw, bar.y, std::max(bw - lgw, 1), bar.h});
+            strokeb(border, bar);
+            txtb(white, bar.x + 6, bar.y + 12, std::string("long ") + pct1(la));
+            std::string rs = std::string("short ") + pct1(s.short_acct);
+            txtb(white, bar.x + bw - 9 * static_cast<int>(rs.size()) - 6, bar.y + 12, rs);
+
+            std::string topn = "top traders   ";
+            if (s.long_top >= 0)
+                topn += pct1(s.long_top) + " long   " + pct1(s.short_top) + " short   " + crowd(s.long_top);
+            else
+                topn += "waiting";
+            txtb(muted, 16, y + 50, topn);
+            if (s.long_top >= 0 && ph >= 78) {
+                Rect tb{16, y + 54, bw, 6};
+                double lt = std::min(1.0, std::max(0.0, s.long_top));
+                int tw = static_cast<int>(bw * lt);
+                fillb(green, {tb.x, tb.y, std::max(tw, 1), tb.h});
+                fillb(rose, {tb.x + tw, tb.y, std::max(bw - tw, 1), tb.h});
+            }
+            if (ph >= 96) {
+                std::string tk = std::string("futures takers   buy ") + btc_amt(s.buy)
+                    + "   sell " + btc_amt(s.sell) + "   " + taker_word(s.buy, s.sell);
+                txtb(textc, 16, y + 74, tk);
+            }
+        }
+        XCopyArea(dpy, b.buf, b.win, gc, 0, 0, b.W, b.H, 0, 0);
+    };
+
+    auto paint_vol = [&]() {
+        Board& b = volw;
+        if (b.W < 200 || b.H < 200) return;
+        ensure_board(b);
+        auto fillb = [&](unsigned long c, Rect r) {
+            if (r.w <= 0 || r.h <= 0) return;
+            XSetForeground(dpy, gc, c);
+            XFillRectangle(dpy, b.buf, gc, r.x, r.y, r.w, r.h);
+        };
+        auto strokeb = [&](unsigned long c, Rect r) {
+            if (r.w <= 1 || r.h <= 1) return;
+            XSetForeground(dpy, gc, c);
+            XDrawRectangle(dpy, b.buf, gc, r.x, r.y, r.w - 1, r.h - 1);
+        };
+        auto txtb = [&](unsigned long c, int x, int y, const std::string& s) {
+            auto a = ascii(s);
+            if (a.empty() || x >= b.W - 8) return;
+            int room = std::max(1, (b.W - x - 8) / 9);
+            if (static_cast<int>(a.size()) > room) a.resize(room);
+            XSetForeground(dpy, gc, c);
+            XDrawString(dpy, b.buf, gc, x, y, a.c_str(), static_cast<int>(a.size()));
+        };
+        auto pace_col = [&](const std::string& pace) {
+            if (pace == "heavy") return gold;
+            if (pace == "climax") return orange;
+            if (pace == "quiet") return muted;
+            return textc;
+        };
+        auto effort_col = [&](const std::string& effort) {
+            if (effort == "drive up") return green;
+            if (effort == "drive down") return rose;
+            if (effort == "absorption") return cyan;
+            return muted;
+        };
+        fillb(bg, {0, 0, b.W, b.H});
+        txtb(gold, 14, 22, "rimBaud  //  VOLUME");
+        txtb(muted, 14, 40, "Spot BTC. Last closed bar against its own 20-bar average.");
+        b.close = {b.W - 78, 8, 64, 22};
+        fillb(tone_fill[1], b.close);
+        strokeb(rose, b.close);
+        txtb(rose, b.close.x + 10, b.close.y + 16, "CLOSE");
+
+        int top = 52;
+        int ph = (b.H - top - 8) / 3;
+        for (int i = 0; i < 3; ++i) {
+            int y = top + i * ph;
+            auto& v = vols[i];
+            char ratio[32];
+            snprintf(ratio, sizeof(ratio), "%.2fx", v.ratio);
+            std::string head = std::string("BTC ") + v.iv + "    " + v.pace + "    " + ratio
+                + "    " + v.lean;
+            txtb(pace_col(v.pace), 14, y + 16, head);
+            txtb(effort_col(v.effort), 14, y + 32, v.effort.empty() ? "waiting" : v.effort);
+            std::string nums = "closed bar " + btc_amt(v.last) + "    average " + btc_amt(v.avg20);
+            txtb(muted, 14, y + 48, nums);
+            auto& s = sides[i];
+            if (s.buy + s.sell > 0) {
+                std::string tk = std::string("futures takers  buy ") + btc_amt(s.buy)
+                    + "  sell " + btc_amt(s.sell) + "  " + taker_word(s.buy, s.sell);
+                txtb(textc, 14, y + 64, tk);
+            }
+            int plot_y = y + 72;
+            int plot_h = ph - 80;
+            if (plot_h < 20 || v.bars.empty()) continue;
+            Rect plot{12, plot_y, b.W - 24, plot_h};
+            fillb(panel, plot);
+            strokeb(border, plot);
+            double mx = 0;
+            for (double q : v.bars) mx = std::max(mx, q);
+            if (mx <= 0) continue;
+            int n = static_cast<int>(v.bars.size());
+            double cw = std::max(1.0, static_cast<double>(plot.w) / n);
+            for (int k = 0; k < n; ++k) {
+                int bh = std::max(1, static_cast<int>(v.bars[k] / mx * (plot.h - 4)));
+                int x = plot.x + static_cast<int>(k * cw);
+                int bw = std::max(1, static_cast<int>(cw) - 1);
+                unsigned long col = (k < static_cast<int>(v.up.size()) && v.up[k]) ? green : rose;
+                XSetForeground(dpy, gc, col);
+                XFillRectangle(dpy, b.buf, gc, x, plot.y + plot.h - 2 - bh, bw, bh);
+            }
+            if (v.avg20 > 0) {
+                int ay = plot.y + plot.h - 2 - static_cast<int>(std::min(v.avg20, mx) / mx * (plot.h - 4));
+                XSetForeground(dpy, gc, gold);
+                XDrawLine(dpy, b.buf, gc, plot.x + 1, ay, plot.x + plot.w - 2, ay);
+            }
+        }
+        XCopyArea(dpy, b.buf, b.win, gc, 0, 0, b.W, b.H, 0, 0);
+    };
+
+    auto paint_all = [&]() {
+        paint();
+        paint_side();
+        paint_vol();
+    };
+
     refresh();
     last_fetch = nowm();
-    paint();
+    paint_all();
+
+    auto in_rect = [](Rect r, int x, int y) {
+        return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+    };
+    auto resize_board = [&](Board& b, int w, int h) {
+        if (w > 0) b.W = w;
+        if (h > 0) b.H = h;
+    };
 
     while (!quit) {
         while (XPending(dpy)) {
             XEvent e;
             XNextEvent(dpy, &e);
             if (e.type == ConfigureNotify) {
-                W = e.xconfigure.width;
-                H = e.xconfigure.height;
-                paint();
+                if (e.xconfigure.window == win) {
+                    W = e.xconfigure.width;
+                    H = e.xconfigure.height;
+                    paint();
+                } else if (e.xconfigure.window == side.win) {
+                    resize_board(side, e.xconfigure.width, e.xconfigure.height);
+                    paint_side();
+                } else if (e.xconfigure.window == volw.win) {
+                    resize_board(volw, e.xconfigure.width, e.xconfigure.height);
+                    paint_vol();
+                }
             } else if (e.type == Expose && e.xexpose.count == 0) {
-                paint();
+                if (e.xexpose.window == win) paint();
+                else if (e.xexpose.window == side.win) paint_side();
+                else if (e.xexpose.window == volw.win) paint_vol();
             } else if (e.type == KeyPress) {
                 KeySym ks = XLookupKeysym(&e.xkey, 0);
                 if (ks == XK_Escape || ks == XK_q) quit = true;
                 else if (ks == XK_r) {
                     refresh();
                     last_fetch = nowm();
-                    paint();
+                    paint_all();
                 }
             } else if (e.type == ButtonPress) {
                 int x = e.xbutton.x, y = e.xbutton.y;
-                auto in = [](Rect r, int x, int y) {
-                    return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
-                };
-                if (e.xbutton.button == 1 && in(close_r, x, y)) quit = true;
-                if (e.xbutton.button == 4 || e.xbutton.button == 5) {
+                if (e.xbutton.button == 1) {
+                    if (e.xbutton.window == win && in_rect(close_r, x, y)) quit = true;
+                    if (e.xbutton.window == side.win && in_rect(side.close, x, y)) quit = true;
+                    if (e.xbutton.window == volw.win && in_rect(volw.close, x, y)) quit = true;
+                }
+                if (e.xbutton.window == win && (e.xbutton.button == 4 || e.xbutton.button == 5)) {
                     for (auto& p : panes) {
-                        if (!in(p.plot, x, y)) continue;
+                        if (!in_rect(p.plot, x, y)) continue;
                         int n = static_cast<int>(p.candles.size());
                         int vis = p.zoom_n > 0 ? std::min(p.zoom_n, n) : std::min(n, 120);
                         if (n < 24) break;
@@ -755,16 +1319,20 @@ int main(int argc, char** argv) {
         if (nowm() - last_fetch > 20.0) {
             refresh();
             last_fetch = nowm();
-            paint();
+            paint_all();
         }
         XFlush(dpy);
         timespec slp{0, 32 * 1000 * 1000};
         nanosleep(&slp, nullptr);
     }
     if (buf) XFreePixmap(dpy, buf);
+    if (side.buf) XFreePixmap(dpy, side.buf);
+    if (volw.buf) XFreePixmap(dpy, volw.buf);
     XFreeGC(dpy, gc);
     if (fs) XFreeFont(dpy, fs);
     XDestroyWindow(dpy, win);
+    if (side.win) XDestroyWindow(dpy, side.win);
+    if (volw.win) XDestroyWindow(dpy, volw.win);
     XCloseDisplay(dpy);
     return 0;
 }
