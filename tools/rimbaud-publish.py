@@ -549,8 +549,8 @@ def build_stage(stage: str, version: str, summary: str) -> list[dict]:
     )
     patch(
         os.path.join(stage, "apps/matrix/desk/Makefile"),
-        "all: $(BIN) $(CHART)\n\tln -sfn $(BIN) freiquell-desk\n\tln -sfn $(CHART) freiquell-chart\n",
-        "all: $(BIN) $(CHART)\n",
+        "all: $(BIN) $(CHART) $(BLADE)\n\tln -sfn $(BIN) freiquell-desk\n\tln -sfn $(CHART) freiquell-chart\n\tln -sfn $(BLADE) freiquell-blade\n",
+        "all: $(BIN) $(CHART) $(BLADE)\n",
     )
     patch(
         os.path.join(stage, "apps/spring/Makefile"),
