@@ -182,7 +182,7 @@ enum Page { PgHome, PgWire, PgCondor, PgHunters, PgFunds, PgStrategy, PgSystem, 
 const char* PAGE_NAME[] = {"HOME", "WIRE", "CONDOR", "HUNTERS", "FUNDS", "STRATEGY", "SYSTEM"};
 
 struct Hit {
-    enum Kind { Idle, Nav, Hunter, NotWired, WireNode, WireEdge, WirePort, ToolCat, ToolItem, WireBoard, WireAct, Ctx, Backend, Chart, Sl, Lev, Restart, HunterGate, DeskBias, CoinBias, CoinClose, CoinOpen100, DmanCoin, DmanSize, DmanMode, DmanEnter, CtrlBool, CtrlKnob, CtrlSel, CtrlStd, CopyMute, CopySlots, CopyAudit, AuditClose, AuditRun, Quit, PackSave, PackRestore, WireSnap, AnnotColor, AnnotSize, InspectBack, CompileClose, CompileWork, CompileGo, PresetDrop, PresetPick, PresetSave, ApiKey, ReplYes, ReplNo, FundsDel, FundsAdd, FundsField, FundsRename, Seq, TokenPick } kind = Idle;
+    enum Kind { Idle, Nav, Hunter, NotWired, WireNode, WireEdge, WirePort, ToolCat, ToolItem, WireBoard, WireAct, Ctx, Backend, Chart, Blade, Sl, Lev, Restart, HunterGate, DeskBias, CoinBias, CoinClose, CoinOpen100, DmanCoin, DmanSize, DmanMode, DmanEnter, CtrlBool, CtrlKnob, CtrlSel, CtrlStd, CopyMute, CopySlots, CopyAudit, AuditClose, AuditRun, Quit, PackSave, PackRestore, WireSnap, AnnotColor, AnnotSize, InspectBack, CompileClose, CompileWork, CompileGo, PresetDrop, PresetPick, PresetSave, ApiKey, ReplYes, ReplNo, FundsDel, FundsAdd, FundsField, FundsRename, Seq, TokenPick } kind = Idle;
     int i = -1;
     Rect r{};
     std::string key;
@@ -3413,6 +3413,8 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
             return {};
         case Hit::Chart:
             return h.key.empty() ? "open price chart window" : ("open " + h.key + " chart");
+        case Hit::Blade:
+            return "open bladeRunner — BTC tape, Wyckoff distribution. No order.";
         case Hit::Quit:
             return "quit matrix (CLOSE or window X)";
         case Hit::PackSave:
@@ -3619,6 +3621,7 @@ bool button_outline(const Hit& h) {
         case Hit::Nav:
         case Hit::Quit:
         case Hit::Chart:
+        case Hit::Blade:
         case Hit::DeskBias:
         case Hit::NotWired:
         case Hit::WireBoard:
@@ -4575,6 +4578,7 @@ void dump_headless(FlaskApi& api) {
 int run_desk(FlaskApi& api) {
     signal(SIGCHLD, SIG_IGN);
     std::map<std::string, pid_t> chart_pids;
+    pid_t blade_pid = 0;
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
         fprintf(stderr, "no DISPLAY — run with a screen, or: ./rimbaud-desk --headless\n");
@@ -4734,10 +4738,14 @@ int run_desk(FlaskApi& api) {
             int cw = static_cast<int>(strlen(clab)) * 9 + 18;
             Rect rc{W - 14 - cw, 28, cw, 22};
             Rect rch{rc.x - 8 - 70, 28, 64, 22};
-            Rect rquit{rch.x - 8 - 58, 28, 54, 22};
+            Rect rblade{rch.x - 8 - 78, 28, 70, 22};
+            Rect rquit{rblade.x - 8 - 58, 28, 54, 22};
             fill(dpy, buf, gc, rgb(dpy, cm, 48, 16, 16), rquit);
             stroke(dpy, buf, gc, C.rose, rquit);
             text(dpy, buf, gc, C.rose, rquit.x + 8, rquit.y + 15, "CLOSE");
+            fill(dpy, buf, gc, C.bg, rblade);
+            stroke(dpy, buf, gc, C.gold, rblade);
+            text(dpy, buf, gc, C.gold, rblade.x + 8, rblade.y + 15, "BLADE");
             fill(dpy, buf, gc, C.bg, rch);
             stroke(dpy, buf, gc, C.cyan, rch);
             text(dpy, buf, gc, C.cyan, rch.x + 10, rch.y + 15, "CHART");
@@ -4745,6 +4753,7 @@ int run_desk(FlaskApi& api) {
             stroke(dpy, buf, gc, C.ab_orange, rc);
             text(dpy, buf, gc, C.ab_orange, rc.x + 8, rc.y + 15, clab);
             ui.hits.push_back({Hit::Quit, 0, rquit});
+            ui.hits.push_back({Hit::Blade, 0, rblade});
             ui.hits.push_back({Hit::Chart, -1, rch});
         }
 
@@ -9305,6 +9314,36 @@ int run_desk(FlaskApi& api) {
                                 ui.say("SNAP off — free drag");
                             }
                             redraw();
+                        } else if (h.kind == Hit::Blade) {
+                            if (blade_pid > 0 && kill(blade_pid, 0) == 0) {
+                                ui.say("bladeRunner already open — CLOSE or window X");
+                                redraw();
+                                break;
+                            }
+                            char self[4096]{};
+                            ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+                            std::string dir = ".";
+                            if (n > 0) {
+                                self[n] = 0;
+                                std::string p = self;
+                                auto s = p.rfind('/');
+                                if (s != std::string::npos) dir = p.substr(0, s);
+                            }
+                            std::string bin = dir + "/rimbaud-blade";
+                            if (access(bin.c_str(), X_OK) != 0)
+                                bin = dir + "/freiquell-blade";
+                            pid_t pid = fork();
+                            if (pid == 0) {
+                                int z = open("/dev/null", O_RDWR);
+                                if (z >= 0) { dup2(z, 0); if (z > 2) close(z); }
+                                execl(bin.c_str(), "rimbaud-blade", static_cast<char*>(nullptr));
+                                _exit(127);
+                            }
+                            if (pid > 0) {
+                                blade_pid = pid;
+                                ui.say("bladeRunner  BTC  ·  records the tape  ·  no order");
+                            } else ui.say("could not launch rimbaud-blade");
+                            redraw();
                         } else if (h.kind == Hit::Chart) {
                             std::string coin = h.key;
                             if (coin.empty() && h.i >= 0 && h.i < (int)ui.snap.bots.size())
@@ -10278,6 +10317,7 @@ int run_desk(FlaskApi& api) {
 
     for (auto& kv : chart_pids)
         if (kv.second > 0) kill(kv.second, SIGTERM);
+    if (blade_pid > 0) kill(blade_pid, SIGTERM);
 
     XFreePixmap(dpy, buf);
     XFreeGC(dpy, gc);
