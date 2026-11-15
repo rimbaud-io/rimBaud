@@ -60,6 +60,7 @@ HUNTERS = [
 ]
 TREES = [
     ("freiquell_c++", "apps/matrix/desk"),
+    ("rimbaud_bladerunner", "apps/bladerunner"),
     ("dashboard", "apps/matrix/web"),
     ("freiquell_server_c++", "apps/spring"),
     ("rimbaud_meta_c++", "apps/meta"),
@@ -551,6 +552,21 @@ def build_stage(stage: str, version: str, summary: str) -> list[dict]:
         os.path.join(stage, "apps/matrix/desk/Makefile"),
         "all: $(BIN) $(CHART) $(BLADE)\n\tln -sfn $(BIN) freiquell-desk\n\tln -sfn $(CHART) freiquell-chart\n\tln -sfn $(BLADE) freiquell-blade\n",
         "all: $(BIN) $(CHART) $(BLADE)\n",
+    )
+    patch(
+        os.path.join(stage, "apps/bladerunner/Makefile"),
+        "-I../freiquell_c++/third_party -I../freiquell_c++/src",
+        "-I../../third_party -I../matrix/desk/src",
+    )
+    patch(
+        os.path.join(stage, "apps/bladerunner/Makefile"),
+        "../freiquell_c++/src/https.cpp",
+        "../matrix/desk/src/https.cpp",
+    )
+    patch(
+        os.path.join(stage, "apps/bladerunner/Makefile"),
+        "../freiquell_c++/src/https.hpp",
+        "../matrix/desk/src/https.hpp",
     )
     patch(
         os.path.join(stage, "apps/spring/Makefile"),
