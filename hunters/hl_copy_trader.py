@@ -360,6 +360,9 @@ class HLCopyTrader(StrategyV2Base):
         # After a rejected open, stay quiet so a ghost clear cannot page Telegram
         # again on the next poll. pair -> unix time.
         self._open_quiet_until: Dict[str, float] = {}
+        # Opens rejected for the $10 minimum stay here until sized notional can
+        # clear it. pair -> {coin, side, notional, need, since, logged}.
+        self._open_funds_hold: Dict[str, dict] = {}
         self._not_ready_since: Optional[float] = None
         self._last_defer_log: float = 0.0
 
@@ -1929,6 +1932,16 @@ class HLCopyTrader(StrategyV2Base):
             ),
             "n_traders": int(self._n_traders()),
             "n_traders_configured": max(1, len(self.config.trader_addresses or [])),
+            "open_funds_hold": [
+                {
+                    "pair": pair,
+                    "coin": row.get("coin"),
+                    "side": row.get("side"),
+                    "notional": row.get("notional"),
+                    "need": row.get("need"),
+                }
+                for pair, row in (getattr(self, "_open_funds_hold", {}) or {}).items()
+            ],
             "risk": {
                 "enabled": bool(getattr(self.config, "risk_management_enabled", True)),
                 "max_position_loss_pct": float(_ctrl("max_position_loss_pct", getattr(self.config, "max_position_loss_pct", 0.333) or 0.333)),
@@ -3731,6 +3744,8 @@ class HLCopyTrader(StrategyV2Base):
                         continue
                     if not self._can_open_pair(address, pair, coin, pos["side"]):
                         continue
+                    if self._open_waits_for_funds(address, coin, pos.get("side"), pair):
+                        continue
                     if not self._ensure_pair_ready(pair):
                         self._deferred_opens.setdefault(address, {})[coin] = pos
                         continue
@@ -3739,7 +3754,8 @@ class HLCopyTrader(StrategyV2Base):
                         f"(empty slot {n_held}/{max_pos}) — opening mirror"
                     )
                     if self._open_mirror(address, coin, pos):
-                        n_held += 1
+                        if pair in self._our_mirrors:
+                            n_held += 1
                         self._deferred_opens.get(address, {}).pop(coin, None)
                     else:
                         self._deferred_opens.setdefault(address, {})[coin] = pos
@@ -3791,13 +3807,14 @@ class HLCopyTrader(StrategyV2Base):
                     continue
                 force = bool(pos.get("_force"))
                 if self._open_mirror(address, coin, pos, force=force):
-                    self.logger().info(
-                        f"[{address[:10]}] Deferred open filled for {coin}"
-                        f"{' (after flip)' if pos.get('_after_flip') else ''}"
-                    )
-                    if pair in self._our_mirrors and force:
-                        self._our_mirrors[pair]["trader"] = address
-                        self._our_mirrors[pair]["force_follow"] = True
+                    if pair in self._our_mirrors:
+                        self.logger().info(
+                            f"[{address[:10]}] Deferred open filled for {coin}"
+                            f"{' (after flip)' if pos.get('_after_flip') else ''}"
+                        )
+                        if force:
+                            self._our_mirrors[pair]["trader"] = address
+                            self._our_mirrors[pair]["force_follow"] = True
                     self._deferred_opens[address].pop(coin, None)
                 else:
                     self._deferred_opens[address][coin] = pos
@@ -4699,6 +4716,74 @@ class HLCopyTrader(StrategyV2Base):
         except Exception:
             return None
 
+    def _sized_open_notional(self, trader_addr: str, coin: str) -> Decimal:
+        """Margin for the next open times the leverage we would set. No order."""
+        lev = int(self._max_leverage_for(coin) or 0)
+        alloc = self._allocation_for_trader(trader_addr)
+        if lev <= 0 or alloc <= 0:
+            return Decimal("0")
+        return alloc * Decimal(lev)
+
+    def _open_funds_need(self, pair: str) -> Decimal:
+        """Notional that must clear Hyperliquid's $10 minimum after price haircut."""
+        base = self._hl_min_notional() * Decimal("1.15")
+        hold = (getattr(self, "_open_funds_hold", {}) or {}).get(pair) or {}
+        extra = Decimal(str(hold.get("need") or 0))
+        return extra if extra > base else base
+
+    def _open_waits_for_funds(self, trader_addr: str, coin: str, side, pair: str) -> bool:
+        """
+        True: do not send this open. A sized notional under the $10 minimum
+        stays held until a later poll can cover it. No book subscribe.
+        """
+        try:
+            notional = self._sized_open_notional(trader_addr, coin)
+        except Exception:
+            return False
+        need = self._open_funds_need(pair)
+        if notional >= need:
+            held = (getattr(self, "_open_funds_hold", {}) or {}).pop(pair, None)
+            if held:
+                self.logger().info(
+                    f"[{str(trader_addr)[:10]}] OPEN {side} {coin} funds now cover "
+                    f"${float(need):.2f} notional (sized ${float(notional):.2f})"
+                )
+            return False
+        if not hasattr(self, "_open_funds_hold"):
+            self._open_funds_hold = {}
+        now = time.time()
+        prev = self._open_funds_hold.get(pair) or {}
+        first = not prev
+        self._open_funds_hold[pair] = {
+            "coin": coin,
+            "side": side,
+            "notional": float(notional),
+            "need": float(need),
+            "since": prev.get("since") or now,
+            "logged": prev.get("logged") or 0,
+        }
+        if first or now - float(prev.get("logged") or 0) >= 900:
+            self._open_funds_hold[pair]["logged"] = now
+            self.logger().info(
+                f"[{str(trader_addr)[:10]}] OPEN {side} {coin} held — "
+                f"notional ${float(notional):.2f} under ${float(need):.2f} minimum. "
+                f"Will not try again until funds cover it."
+            )
+            trade_log(
+                f"{'':>22} {'':>14} {'SKIP':<8} {str(side or ''):<6} {str(coin):<7} "
+                f"under ${float(self._hl_min_notional()):.0f} min — wait for funds"
+            )
+        return True
+
+    def _is_open_min_notional_error(self, err: str) -> bool:
+        e = (err or "").lower()
+        return (
+            "minimum notional" in e
+            or "min_notional" in e
+            or "minimum value of $" in e
+            or "must have minimum value" in e
+        )
+
     def _open_mirror(self, trader_addr: str, coin: str, pos: dict, force: bool = False) -> bool:
         """
         Open a mirror position. Returns True if the open was attempted/registered,
@@ -4820,6 +4905,11 @@ class HLCopyTrader(StrategyV2Base):
                 )
             return False
 
+        # $10 minimum is an account-size fact. Do not subscribe a book or send
+        # the order again until the sized notional can clear it.
+        if self._open_waits_for_funds(trader_addr, coin, pos.get("side"), pair):
+            return True
+
         # Dynamic market subscribe (roadmap P2) — wait for order book before open
         if not self._ensure_pair_ready(pair):
             if pair in self._pair_ensure_failed:
@@ -4920,6 +5010,32 @@ class HLCopyTrader(StrategyV2Base):
         if amount <= 0:
             self.logger().warning(f"Amount too small for {pair}: {amount}")
             self._skipped_positions[trader_addr].add(coin)
+            return True
+
+        if notional < self._hl_min_notional():
+            if not hasattr(self, "_open_funds_hold"):
+                self._open_funds_hold = {}
+            prev = self._open_funds_hold.get(pair) or {}
+            now = time.time()
+            need = max(float(self._hl_min_notional()) * 1.15, float(notional) * 1.15)
+            self._open_funds_hold[pair] = {
+                "coin": coin,
+                "side": pos.get("side"),
+                "notional": float(notional),
+                "need": need,
+                "since": prev.get("since") or now,
+                "logged": now,
+            }
+            self.logger().info(
+                f"[{trader_addr[:10]}] OPEN {pos.get('side')} {coin} held — "
+                f"order notional ${float(notional):.2f} under "
+                f"${float(self._hl_min_notional()):.0f} minimum. "
+                f"Will not try again until funds cover ${need:.2f}."
+            )
+            trade_log(
+                f"{'':>22} {'':>14} {'SKIP':<8} {str(pos.get('side') or ''):<6} {coin:<7} "
+                f"under ${float(self._hl_min_notional()):.0f} min — wait for funds"
+            )
             return True
 
         self.logger().info(
@@ -5257,11 +5373,48 @@ class HLCopyTrader(StrategyV2Base):
         )
         self._our_mirrors.pop(pair, None)
         self._close_in_flight.discard(pair)
+        side = str((mirror or {}).get("side") or "")
+        coin = str((mirror or {}).get("coin") or pair.replace("-USD", ""))
+        if self._is_open_min_notional_error(err):
+            sent = Decimal("0")
+            try:
+                sent = Decimal(str((mirror or {}).get("amount") or 0)) * Decimal(
+                    str((mirror or {}).get("entry_price") or 0)
+                )
+            except Exception:
+                sent = Decimal("0")
+            need = self._hl_min_notional() * Decimal("1.15")
+            if sent > 0:
+                need = max(need, sent * Decimal("1.15"))
+            if not hasattr(self, "_open_funds_hold"):
+                self._open_funds_hold = {}
+            self._open_funds_hold[pair] = {
+                "coin": coin,
+                "side": side,
+                "notional": float(sent),
+                "need": float(need),
+                "since": time.time(),
+                "logged": time.time(),
+            }
+            trader = str((mirror or {}).get("trader") or "")
+            self.logger().warning(
+                f"[open] {pair} rejected — notional under "
+                f"${float(self._hl_min_notional()):.0f} minimum. "
+                f"Will not try again until sized notional covers ${float(need):.2f}. "
+                f"({err[:160]})"
+            )
+            trade_log(
+                f"{YELLOW}{BOLD}"
+                f"{_now():<22} {'WE COPY':<14} {'FAILED':<8} {side:<6} {coin:<7} "
+                f"under ${float(self._hl_min_notional()):.0f} min — wait for funds"
+                f"{RESET}"
+            )
+            if trader:
+                self._open_funds_hold[pair]["trader"] = trader
+            return
         if not hasattr(self, "_open_quiet_until"):
             self._open_quiet_until = {}
         self._open_quiet_until[pair] = time.time() + 180
-        side = str((mirror or {}).get("side") or "")
-        coin = str((mirror or {}).get("coin") or pair.replace("-USD", ""))
         self.logger().warning(f"[open] {pair} rejected — quiet 180s ({err[:160]})")
         trade_log(
             f"{YELLOW}{BOLD}"
