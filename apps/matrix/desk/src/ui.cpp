@@ -3309,13 +3309,27 @@ unsigned long sl_level_col(const Colors& C, double sl) {
     if (sl <= 0) return C.muted;
     if (sl <= 25) return C.green;
     if (sl <= 45) return C.amber;
+    if (sl >= 75) return C.white;
     return C.rose;
 }
 
 unsigned long sl_preset_col(const Colors& C, int pct) {
     if (pct <= 25) return C.green;
     if (pct <= 45) return C.amber;
+    if (pct >= 75) return C.white;
     return C.rose;
+}
+
+// BCH DMan Maker also offers 80. Other hunters stay at 20, 40, and 60.
+int sl_presets_for(const std::string& id, int* out, int cap) {
+    const int base[] = {20, 40, 60};
+    int n = 0;
+    for (int p : base) {
+        if (n >= cap) break;
+        out[n++] = p;
+    }
+    if (id == "hummingbot-dman-maker-bch" && n < cap) out[n++] = 80;
+    return n;
 }
 
 bool bot_live_roe(const Bot& b, const DeskSnap& snap, double& roe, std::string& coin) {
@@ -3444,6 +3458,10 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
                 && ui.snap.bots[h.i].id == "hummingbot-uniswap-ladder")
                 return "set stop -" + h.key
                     + "% of the BITCOIN price. A drop of this size sells all BITCOIN for MSTR. Does not buy back.";
+            if (h.i >= 0 && h.i < (int)ui.snap.bots.size()
+                && ui.snap.bots[h.i].id == "hummingbot-dman-maker-bch")
+                return "set stop-loss −" + h.key
+                    + "% ROE (20 green / 40 orange / 60 red / 80 white) — does not close now";
             return "set stop-loss −" + h.key + "% ROE (20 green / 40 orange / 60 red) — does not close now";
         case Hit::Lev: {
             std::string tier = h.key.empty() ? "MAX" : h.key;
@@ -3692,11 +3710,12 @@ void sl_now_label(double sl, char* buf, size_t n) {
     else snprintf(buf, n, "-%.0f%%", sl);
 }
 
-// SL chips: 20 green, 40 orange, 60 red. Live ROE of the open clip sits next to SL.
+// SL chips: 20 green, 40 orange, 60 red. BCH DMan Maker also has 80 white.
+// Live ROE of the open clip sits next to SL.
 int draw_sl_strip(Display* d, Drawable dr, GC gc, const Colors& C,
                   int x, int y, double sl, std::vector<Hit>* hits, int bot_i,
                   double live_roe, bool has_roe, const Rect* hover,
-                  const char* flat = "ROE flat") {
+                  const char* flat = "ROE flat", const std::string& bot_id = "") {
     unsigned long nowc = sl_level_col(C, sl);
     text(d, dr, gc, nowc, x, y + 14, "SL");
     char now[24];
@@ -3711,10 +3730,11 @@ int draw_sl_strip(Display* d, Drawable dr, GC gc, const Colors& C,
     } else {
         text(d, dr, gc, C.muted, x + 78, y + 14, (flat && flat[0]) ? flat : "ROE flat");
     }
-    const int presets[] = {20, 40, 60};
+    int presets[4];
+    int npre = sl_presets_for(bot_id, presets, 4);
     bool matched = false;
     int cx = x + 200;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < npre; ++k) {
         Rect br{cx + k * 52, y, 48, 20};
         bool on = sl_match(sl, presets[k]);
         if (on) matched = true;
@@ -3732,7 +3752,7 @@ int draw_sl_strip(Display* d, Drawable dr, GC gc, const Colors& C,
         }
     }
     if (!matched && sl > 0) {
-        Rect br{cx + 3 * 52, y, 54, 20};
+        Rect br{cx + npre * 52, y, 54, 20};
         unsigned long pc = sl_level_col(C, sl);
         fill(d, dr, gc, pc, br);
         stroke(d, dr, gc, C.white, br);
@@ -5220,8 +5240,9 @@ int run_desk(FlaskApi& api) {
                         sl_now_label(lb->sl_roe, slb, sizeof(slb));
                         text(dpy, buf, gc, sl_level_col(C, lb->sl_roe), np.x + 10, iy + 13,
                              std::string("SL ") + slb);
-                        const int presets[] = {20, 40, 60};
-                        for (int k = 0; k < 3; ++k) {
+                        int presets[4];
+                        int npre = sl_presets_for(lb->id, presets, 4);
+                        for (int k = 0; k < npre; ++k) {
                             Rect br{np.x + 78 + k * 50, iy, 46, 18};
                             unsigned long pc = sl_preset_col(C, presets[k]);
                             bool on = sl_match(lb->sl_roe, presets[k]);
@@ -6295,7 +6316,8 @@ int run_desk(FlaskApi& api) {
             Rect slband{x, yy, std::min(inner, 640), 28};
             unsigned long slc = sl_level_col(C, b->sl_roe);
             fill(dpy, buf, gc, b->sl_roe <= 25 ? rgb(dpy, cm, 8, 36, 14)
-                             : (b->sl_roe <= 45 ? rgb(dpy, cm, 48, 28, 8) : rgb(dpy, cm, 40, 8, 14)), slband);
+                             : (b->sl_roe <= 45 ? rgb(dpy, cm, 48, 28, 8)
+                             : (b->sl_roe >= 75 ? rgb(dpy, cm, 28, 28, 36) : rgb(dpy, cm, 40, 8, 14))), slband);
             stroke(dpy, buf, gc, slc, slband);
             set_clip(dpy, gc, slband);
             double live_roe = 0;
@@ -6304,7 +6326,7 @@ int run_desk(FlaskApi& api) {
             const char* sl_flat = "ROE flat";
             if (b->id == "hummingbot-uniswap-ladder") sl_flat = "BITCOIN";
             draw_sl_strip(dpy, buf, gc, C, slband.x + 8, slband.y + 4, b->sl_roe, &ui.hits, ui.sel,
-                          live_roe, has_roe, &ui.hover_r, sl_flat);
+                          live_roe, has_roe, &ui.hover_r, sl_flat, b->id);
             set_clip(dpy, gc, main);
             yy += slband.h + 12;
             if (b->id == "hummingbot-uniswap-ladder") {
