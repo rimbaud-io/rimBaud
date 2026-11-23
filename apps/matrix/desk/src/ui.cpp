@@ -7046,9 +7046,9 @@ int run_desk(FlaskApi& api) {
             }
             ui.hunter_main_r = main;
             // Refusal lines sit in their own box on the bottom of this pane.
-            // Keep the close list short so that box stays on screen.
+            // The close list keeps 20 and scrolls inside its own box.
             int logs_reserve = b->logs.empty() ? 0 : 168;
-            text(dpy, buf, gc, C.gold, x, yy, "TRADE LOG  (last 2 closes · all-time W/L)");
+            text(dpy, buf, gc, C.gold, x, yy, "TRADE LOG  (last 20 closes · all-time W/L)");
             yy += 16;
             {
                 char wl[96];
@@ -7058,10 +7058,12 @@ int run_desk(FlaskApi& api) {
                 text(dpy, buf, gc, b->realized_pnl < 0 ? C.rose : C.green, x, yy, fit_px(wl, inner));
                 yy += 16;
                 int log_top = yy;
+                int want_h = 12 + 20 * 28;
+                int knob_keep = 78;
+                int bottom_lim = main.y + main.h - 8 - logs_reserve - knob_keep;
+                int avail = bottom_lim - log_top;
                 int log_h = 52;
-                int bottom_lim = main.y + main.h - 8 - logs_reserve;
-                if (log_top + log_h > bottom_lim)
-                    log_h = std::max(36, bottom_lim - log_top);
+                if (avail > log_h) log_h = std::min(want_h, avail);
                 Rect logc{x, log_top, inner, log_h};
                 stroke(dpy, buf, gc, C.border, logc);
                 set_clip(dpy, gc, logc);
@@ -7072,7 +7074,7 @@ int run_desk(FlaskApi& api) {
                 }
                 int shown = 0;
                 for (auto& t : b->trades) {
-                    if (shown >= 2) break;
+                    if (shown >= 20) break;
                     std::string act = t.action;
                     bool is_open = (act == "OPEN" || act == "ADD" || act == "open" || act == "add");
                     if (is_open) continue;
