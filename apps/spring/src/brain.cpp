@@ -743,10 +743,9 @@ static json copy_log_trades(const Brain& br, int keep) {
         evs.push_back({line, t});
     }
     json last = json::array();
-    int wins = 0, losses = 0, opens = 0, closes = 0;
+    int wins = 0, losses = 0, closes = 0;
     int n = static_cast<int>(evs.size());
-    int start = std::max(0, n - keep);
-    for (int i = n - 1; i >= start; --i) {
+    for (int i = n - 1; i >= 0 && static_cast<int>(last.size()) < keep; --i) {
         const std::string& L = evs[i].L;
         json row = json::object();
         {
@@ -760,7 +759,8 @@ static json copy_log_trades(const Brain& br, int keep) {
             }
         }
         bool is_close = L.find("CLOSED") != std::string::npos;
-        row["action"] = is_close ? "CLOSE" : "OPEN";
+        if (!is_close) continue;
+        row["action"] = "CLOSE";
         if (L.find("LONG") != std::string::npos) row["side"] = "LONG";
         else if (L.find("SHORT") != std::string::npos) row["side"] = "SHORT";
         std::string coin = copy_coin_in(L);
@@ -776,23 +776,23 @@ static json copy_log_trades(const Brain& br, int keep) {
             } catch (...) {}
         }
         std::string why = evs[i].trader > 0 ? ("T#" + std::to_string(evs[i].trader) + " ") : "";
-        why += is_close ? "leader close/flip" : "leader open";
+        why += "leader close/flip";
         row["reason"] = why;
         last.push_back(row);
-        if (is_close) closes++; else opens++;
+        closes++;
     }
     return {
         {"trades", last},
         {"n_wins", wins},
         {"n_losses", losses},
-        {"n_opens", opens},
+        {"n_opens", 0},
         {"n_closes", closes},
         {"realized_pnl_usd", 0.0},
     };
 }
 
 static json last_trades_for(const Brain& br, const std::string& id) {
-    const int KEEP = 2;
+    const int KEEP = 20;
     if (id == "hummingbot-hl") {
         auto cached = read_json(join(br.conf, "hl_copy_pnl.json"));
         if (cached.is_object() && cached.contains("n_closes")) {
@@ -801,6 +801,10 @@ static json last_trades_for(const Brain& br, const std::string& id) {
             int n = static_cast<int>(arr.size());
             for (int i = n - 1; i >= 0 && static_cast<int>(last.size()) < KEEP; --i)
                 if (arr[i].is_object()) last.push_back(arr[i]);
+            if (static_cast<int>(last.size()) < KEEP) {
+                json more = copy_log_trades(br, KEEP).value("trades", json::array());
+                if (more.size() > last.size()) last = std::move(more);
+            }
             return {
                 {"trades", last},
                 {"n_wins", jnum(cached, "n_wins")},
