@@ -34,6 +34,7 @@ static const char* kHunters[] = {
     "hummingbot-onlyup",
     "hummingbot-dman-maker",
     "hummingbot-dman-maker-bch",
+    "hummingbot-dman-maker-algo",
 };
 
 static bool known_hunter(const std::string& id) {
