@@ -84,6 +84,7 @@ TRADE_FILES = {
     "hummingbot-dman": "dman_trades.json",
     "hummingbot-onlyup": "onlyup_trades.json",
     "hummingbot-dman-maker": "dman_maker_trades.json",
+    "hummingbot-dman-maker-algo": "dman_maker_algo_trades.json",
     "hummingbot-hl": "copy_trades.log",
 }
 HUNTER_NAMES = {
@@ -94,6 +95,7 @@ HUNTER_NAMES = {
     "hummingbot-dman": "Dman",
     "hummingbot-onlyup": "Only Up",
     "hummingbot-dman-maker": "DMan Maker",
+    "hummingbot-dman-maker-algo": "DMan ALGO",
     "hummingbot-hl": "HL Copy",
 }
 POSITIONS_CURSOR = os.path.join(CONF_DIR, "condor_positions_cursor.json")
