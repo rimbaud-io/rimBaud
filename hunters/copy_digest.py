@@ -335,7 +335,7 @@ def ip_snap() -> dict:
 
 
 def refresh_copy_pnl_cache() -> dict:
-    """All-time Copy W/L from WE CLOSE CLOSED lines. Last two closes for the desk."""
+    """All-time Copy W/L from WE CLOSE CLOSED lines. Last 20 closes for the desk."""
     import re
     path = COPY_LOG
     try:
@@ -390,8 +390,8 @@ def refresh_copy_pnl_cache() -> dict:
                     "amount": amt, "price": px, "entry_price": ent,
                     "pnl_usd": round(usd, 4), "roe_pct": roe, "result": kind,
                 })
-                if len(last) > 8:
-                    last = last[-8:]
+                if len(last) > 20:
+                    last = last[-20:]
     except OSError:
         pass
     pack = {
@@ -402,7 +402,7 @@ def refresh_copy_pnl_cache() -> dict:
         "n_closes": n_close,
         "n_opens": 0,
         "realized_pnl_usd": round(realized, 4),
-        "last_closes": last[-2:],
+        "last_closes": last[-20:],
     }
     try:
         _write_json(PNL_FILE, pack)
