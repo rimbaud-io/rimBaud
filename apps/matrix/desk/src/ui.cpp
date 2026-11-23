@@ -523,10 +523,12 @@ std::vector<CtrlField> standard_fields(const std::string& id) {
         fs.push_back(mkf("sl_roe_pct", "Stop loss ROE %", "num", 1, 1, 200));
         fs.push_back(mkf("st_max_dist", "ST max dist %", "pct_frac", 0.1, 0, 100));
         fs.push_back(mkf("margin_pct", "Margin % leftover", "pct_frac", 1, 0, 100));
-    } else if (id == "hummingbot-dman-maker" || id == "hummingbot-dman-maker-bch") {
-        // BCH only. Hyperliquid max is 10x, so MID is 5x and LOW is 2x.
+    } else if (id == "hummingbot-dman-maker" || id == "hummingbot-dman-maker-bch"
+               || id == "hummingbot-dman-maker-algo") {
+        // BCH max is 10x, so MID is 5x and LOW is 2x.
+        // ALGO max is 5x, so MID is 2x and LOW is 1x.
         // The saved value stays MAX, MID, or LOW. The script divides the cap.
-        if (id == "hummingbot-dman-maker-bch") {
+        if (id == "hummingbot-dman-maker-bch" || id == "hummingbot-dman-maker-algo") {
             CtrlField lev = mkf("leverage_tier", "Leverage", "select");
             lev.options = {"MAX", "MID", "LOW"};
             fs.push_back(lev);
@@ -991,6 +993,7 @@ std::string hunter_tag(const std::string& id, const std::string& name) {
     if (id == "hummingbot-onlyup") return "OnlyUp";
     if (id == "hummingbot-dman-maker") return "DManM";
     if (id == "hummingbot-dman-maker-bch") return "DManBCH";
+    if (id == "hummingbot-dman-maker-algo") return "DManALGO";
     if (id == "hummingbot-uniswap-ladder") return "Ladder";
     if (!name.empty()) return ascii(name, 8);
     return ascii(id, 8);
@@ -3351,6 +3354,7 @@ int hl_cap_for(const std::string& coin) {
     if (coin == "LTC") return 10;
     if (coin == "TAO") return 5;
     if (coin == "BCH") return 10;
+    if (coin == "ALGO") return 5;
     return 1;
 }
 
@@ -4249,6 +4253,14 @@ std::vector<std::string> sheet_ports(const WireNode& n, bool source) {
 }
 
 std::string hunter_what(const std::string& id) {
+    if (id == "hummingbot-dman-maker-algo")
+        return "Copy of DMan Maker for ALGO only. The wallet is Surfn, the same subaccount as hummingbot-surfn. "
+               "LONG and flat market-buys leftover USD. SHORT and flat market-sells it, then holds. "
+               "Exit is take-profit, trail, or the ROE stop, then the same BIAS re-enters. "
+               "Hyperliquid caps ALGO at 5x, so MID is 2x and LOW is 1x. "
+               "While Surfn holds another coin this process does not order and does not cancel. "
+               "Bias starts FLAT, so a start does not buy. "
+               "New opens and closes go to the Positionen Telegram bot.";
     if (id == "hummingbot-dman-maker-bch")
         return "Copy of DMan Maker for BCH only. The wallet is Helliot, the same subaccount as DMan V3. "
                "LONG and flat market-buys leftover USD. SHORT and flat market-sells it, then holds. "
