@@ -49,7 +49,7 @@ SKIP_NAMES = {
 }
 HUNTERS = [
     "agenc_sol_trader.py", "bn_swing_trader.py", "bot_sl_override.py",
-    "copy_digest.py", "ctrl_override.py", "dman_maker_v2_trader.py",
+    "copy_digest.py", "ctrl_override.py", "dman_daily_report.py", "dman_maker_v2_trader.py",
     "dman_trader.py", "ensure_autostart.sh", "helliot_trader.py",
     "hl_api_key.py", "hl_btc_trader.py", "hl_copy_trader.py",
     "hl_copy_trader_testnet.py", "hl_ip_budget.py", "hl_top_traders.py",
