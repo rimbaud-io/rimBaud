@@ -3539,6 +3539,8 @@ std::string action_tip(const DeskUi& ui, const Hit& h) {
         case Hit::CtrlBool:
             return "toggle " + h.key + " — files only, does not close clips";
         case Hit::CtrlKnob:
+            if (ui.page == PgHunters)
+                return "double-click to type  ·  drag · arrows — the wheel does not change this";
             return "turn " + h.key + "  ·  double-click to type  ·  drag · arrows — does not close clips";
         case Hit::PresetDrop:
             return "load a saved knob set for this hunter only (sqlite)";
@@ -8877,22 +8879,8 @@ int run_desk(FlaskApi& api) {
                     } else if (ui.page == PgHunters && inside(ui.hunter_logs_r, mx, my)) {
                         ui.hunter_logs_scroll = std::max(0, ui.hunter_logs_scroll - 28);
                     } else if (ui.page == PgHunters && inside(ui.hunter_main_r, mx, my)) {
-                        bool kn = false;
-                        for (int hi = static_cast<int>(ui.hits.size()) - 1; hi >= 0; --hi) {
-                            auto& h = ui.hits[hi];
-                            if (h.kind != Hit::CtrlKnob || !inside(h.r, mx, my)) continue;
-                            auto f = field_of(h.i, h.key);
-                            if (f.key.empty()) break;
-                            auto stored = ui.snap.bots[h.i].controller.contains(f.key)
-                                ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
-                            double dv = display_value(f, stored);
-                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
-                            post_knob(h.i, f, dv + st);
-                            kn = true;
-                            break;
-                        }
-                        if (!kn)
-                            ui.hunter_log_scroll = std::max(0, ui.hunter_log_scroll - 36);
+                        // The wheel scrolls this pane. It does not change a hunter knob.
+                        ui.hunter_log_scroll = std::max(0, ui.hunter_log_scroll - 36);
                     } else if (ui.page == PgWire && ui.ctx_on) {
                         ui.ctx_scroll = std::max(0, ui.ctx_scroll - 3);
                     } else if (ui.page == PgWire && ui.wire_inspect >= 0 && inside(ui.np_r, mx, my)) {
@@ -8936,24 +8924,8 @@ int run_desk(FlaskApi& api) {
                         int maxs = std::max(0, ui.hunter_logs_h - ui.hunter_logs_body);
                         ui.hunter_logs_scroll = std::min(maxs, ui.hunter_logs_scroll + 28);
                     } else if (ui.page == PgHunters && inside(ui.hunter_main_r, mx, my)) {
-                        bool kn = false;
-                        for (int hi = static_cast<int>(ui.hits.size()) - 1; hi >= 0; --hi) {
-                            auto& h = ui.hits[hi];
-                            if (h.kind != Hit::CtrlKnob || !inside(h.r, mx, my)) continue;
-                            auto f = field_of(h.i, h.key);
-                            if (f.key.empty()) break;
-                            auto stored = ui.snap.bots[h.i].controller.contains(f.key)
-                                ? ui.snap.bots[h.i].controller[f.key] : nlohmann::json();
-                            double dv = display_value(f, stored);
-                            double st = knob_nudge(f, (e.xbutton.state & ShiftMask) != 0);
-                            post_knob(h.i, f, dv - st);
-                            kn = true;
-                            break;
-                        }
-                        if (!kn) {
-                            int maxs = std::max(0, ui.hunter_log_h - ui.hunter_log_body);
-                            ui.hunter_log_scroll = std::min(maxs, ui.hunter_log_scroll + 36);
-                        }
+                        int maxs = std::max(0, ui.hunter_log_h - ui.hunter_log_body);
+                        ui.hunter_log_scroll = std::min(maxs, ui.hunter_log_scroll + 36);
                     } else if (ui.page == PgWire && ui.ctx_on) {
                         ui.ctx_scroll += 3;
                     } else if (ui.page == PgWire && ui.wire_inspect >= 0 && inside(ui.np_r, mx, my)) {
