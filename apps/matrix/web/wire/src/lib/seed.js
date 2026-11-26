@@ -23,6 +23,7 @@ export const HUNTERS = [
   { id: "hummingbot-dman-maker", name: "DMan Maker", href: "/dman-maker", icon: "⧉", color: "#a78bfa", hasBias: true, coins: ["BTC", "ETH", "LTC"] },
   { id: "hummingbot-dman-maker-bch", name: "DMan Maker BCH", href: "/dman-maker-bch", icon: "⧉", color: "#0ac18e", hasBias: true, coins: ["BCH"] },
   { id: "hummingbot-dman-maker-algo", name: "DMan Maker ALGO", href: "/dman-maker-algo", icon: "⧉", color: "#e6a23c", hasBias: true, coins: ["ALGO"] },
+  { id: "hummingbot-dman-maker-sonic", name: "DMan Maker S", href: "/dman-maker-sonic", icon: "⧉", color: "#5b8cff", hasBias: true, coins: ["S"] },
 ];
 
 export const COINS = [
@@ -31,6 +32,7 @@ export const COINS = [
   { coin: "LTC", color: "#345d9d", hint: "wired to every bias hunter" },
   { coin: "BCH", color: "#0ac18e", hint: "DMan Maker BCH on Helliot" },
   { coin: "ALGO", color: "#e6a23c", hint: "DMan Maker ALGO on Surfn" },
+  { coin: "S", color: "#5b8cff", hint: "DMan Maker S on PMM Simple" },
   { coin: "SOL", color: "#9945ff", hint: "add and wire to a hunter" },
   { coin: "HYPE", color: "#19e5a0", hint: "add and wire to a hunter" },
   { coin: "DOGE", color: "#c2a633", hint: "add and wire to a hunter" },
@@ -62,6 +64,7 @@ const HUNTER_YS = {
   "hummingbot-dman-maker": 24 + ROW * 7,
   "hummingbot-dman-maker-bch": 24 + ROW * 8,
   "hummingbot-dman-maker-algo": 24 + ROW * 9,
+  "hummingbot-dman-maker-sonic": 24 + ROW * 10,
 };
 
 export const LAYOUT = {
