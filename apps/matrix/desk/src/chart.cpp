@@ -643,6 +643,7 @@ static bool apply_pmm_live(std::vector<Overlay>& ov, const std::string& bot_id) 
         if (o.bot_id == "hummingbot-bn-swing" || o.bot_id == "hummingbot-dman-maker"
             || o.bot_id == "hummingbot-dman-maker-bch"
             || o.bot_id == "hummingbot-dman-maker-algo"
+            || o.bot_id == "hummingbot-dman-maker-sonic"
             || o.bot_id == "hummingbot-v2-dman-v3")
             o.tp_roe = 0;
         else {
@@ -784,7 +785,8 @@ static void apply_entry_defaults(Overlay& o) {
     const std::string& id = o.bot_id;
     if (id == "hummingbot-hl" || id == "hummingbot-uniswap-ladder") { o.entry_kind = 0; return; }
     if (id == "hummingbot-dman-maker" || id == "hummingbot-dman-maker-bch"
-        || id == "hummingbot-dman-maker-algo") { o.entry_kind = 6; return; }
+        || id == "hummingbot-dman-maker-algo"
+        || id == "hummingbot-dman-maker-sonic") { o.entry_kind = 6; return; }
     if (id == "hummingbot-helliot") {
         o.entry_kind = 5;
         if (o.entry_iv.empty()) o.entry_iv = "15m";
@@ -1215,6 +1217,7 @@ static void fill_ctrl(Overlay& o, const json& b) {
     if (o.bot_id == "hummingbot-bn-swing" || o.bot_id == "hummingbot-dman-maker"
         || o.bot_id == "hummingbot-dman-maker-bch"
         || o.bot_id == "hummingbot-dman-maker-algo"
+        || o.bot_id == "hummingbot-dman-maker-sonic"
         || o.bot_id == "hummingbot-v2-dman-v3")
         o.tp_roe = 0;
     else {
