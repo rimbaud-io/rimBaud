@@ -86,6 +86,7 @@ TRADE_FILES = {
     "hummingbot-dman-maker": "dman_maker_trades.json",
     "hummingbot-dman-maker-bch": "dman_maker_bch_trades.json",
     "hummingbot-dman-maker-algo": "dman_maker_algo_trades.json",
+    "hummingbot-dman-maker-sonic": "dman_maker_sonic_trades.json",
     "hummingbot-hl": "copy_trades.log",
 }
 HUNTER_NAMES = {
@@ -98,6 +99,7 @@ HUNTER_NAMES = {
     "hummingbot-dman-maker": "DMan Maker",
     "hummingbot-dman-maker-bch": "DMan Maker BCH",
     "hummingbot-dman-maker-algo": "DMan ALGO",
+    "hummingbot-dman-maker-sonic": "DMan Maker S",
     "hummingbot-hl": "HL Copy",
 }
 POSITIONS_CURSOR = os.path.join(CONF_DIR, "condor_positions_cursor.json")
@@ -1422,6 +1424,11 @@ def positions_loop():
                     trades = _read_trades(hunter_id)
                     last = str(cursor.get(hunter_id) or "")
                     if not last:
+                        if not trades:
+                            # No history yet. Mark the cursor so the first later fill is sent.
+                            cursor[hunter_id] = "seed"
+                            dirty = True
+                            continue
                         _seed_positions_cursor(cursor, hunter_id, trades)
                         dirty = True
                         continue
