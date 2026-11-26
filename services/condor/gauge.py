@@ -84,6 +84,7 @@ TRADE_FILES = {
     "hummingbot-dman": "dman_trades.json",
     "hummingbot-onlyup": "onlyup_trades.json",
     "hummingbot-dman-maker": "dman_maker_trades.json",
+    "hummingbot-dman-maker-bch": "dman_maker_bch_trades.json",
     "hummingbot-dman-maker-algo": "dman_maker_algo_trades.json",
     "hummingbot-hl": "copy_trades.log",
 }
@@ -95,6 +96,7 @@ HUNTER_NAMES = {
     "hummingbot-dman": "Dman",
     "hummingbot-onlyup": "Only Up",
     "hummingbot-dman-maker": "DMan Maker",
+    "hummingbot-dman-maker-bch": "DMan Maker BCH",
     "hummingbot-dman-maker-algo": "DMan ALGO",
     "hummingbot-hl": "HL Copy",
 }
