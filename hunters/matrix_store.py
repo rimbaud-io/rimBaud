@@ -41,6 +41,7 @@ HUNTER_IDS = (
     "hummingbot-dman-maker",
     "hummingbot-dman-maker-bch",
     "hummingbot-dman-maker-algo",
+    "hummingbot-dman-maker-sonic",
 )
 
 BIAS_BOTS = {
@@ -53,6 +54,7 @@ BIAS_BOTS = {
     "hummingbot-dman-maker": "dman_maker_bias.json",
     "hummingbot-dman-maker-bch": "dman_maker_bch_bias.json",
     "hummingbot-dman-maker-algo": "dman_maker_algo_bias.json",
+    "hummingbot-dman-maker-sonic": "dman_maker_sonic_bias.json",
 }
 
 STATUS_FILES = {
@@ -66,6 +68,7 @@ STATUS_FILES = {
     "hummingbot-dman-maker": "dman_maker_status.json",
     "hummingbot-dman-maker-bch": "dman_maker_bch_status.json",
     "hummingbot-dman-maker-algo": "dman_maker_algo_status.json",
+    "hummingbot-dman-maker-sonic": "dman_maker_sonic_status.json",
 }
 
 

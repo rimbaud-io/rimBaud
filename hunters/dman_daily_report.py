@@ -43,6 +43,7 @@ HUNTERS: Tuple[Tuple[str, str, str], ...] = (
     ("hummingbot-dman-maker", "dman_maker_status.json", "DMan Maker"),
     ("hummingbot-dman-maker-bch", "dman_maker_bch_status.json", "DMan Maker BCH"),
     ("hummingbot-dman-maker-algo", "dman_maker_algo_status.json", "DMan Maker ALGO"),
+    ("hummingbot-dman-maker-sonic", "dman_maker_sonic_status.json", "DMan Maker S"),
 )
 
 
